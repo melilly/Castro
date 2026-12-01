@@ -52,8 +52,8 @@ ifeq ("$(wildcard $(AMREX_HOME)/Tools/GNUMake/Make.defs)","")
   $(error AMReX has not been downloaded. Please run "git submodule update --init" from the top level of the code)
 endif
 
-# Require C++17
-CXXSTD := c++17
+# Require C++20
+CXXSTD := c++20
 
 # Use Lazy QueueReduction for the timing outputs
 LAZY := TRUE
@@ -107,6 +107,7 @@ ifeq ($(USE_TRUE_SDC), TRUE)
   else
     USERSuffix = .TRUESDC
   endif
+  EXTERN_CORE += $(MICROPHYSICS_HOME)/util/hybrj
 endif
 
 USE_MLMG = FALSE
@@ -145,14 +146,32 @@ endif
 
 CASTRO_AUTO_SOURCE_DIR := $(TmpBuildDir)/castro_sources/$(optionsSuffix).EXE
 
+# for rich output
+ESC := $(shell printf '\033')
 
-all: build_status $(executable)
+define info-green
+$(info $(ESC)[32m$(1)$(ESC)[0m)
+endef
+
+comma := ,
+
+all: build_status check_network $(executable)
 	@echo SUCCESS
+	$(call info-green,Be sure to "make clean" before rebuilding with a different integrator$(comma))
+	$(call info-green,network$(comma) or changing any build options in the GNUmakefile.)
 
 build_status:
 	$(AMREX_HOME)/Tools/C_scripts/describe_sources.py \
           --git_names "Castro AMReX Microphysics" \
           --git_dirs "$(TOP) $(AMREX_HOME) $(MICROPHYSICS_HOME)"
+
+# If we make and then make again with a different network, undefined
+# behavior may result.  One should always do a `make clean` before
+# changing networks.  This tries to check if there is an inconsistency.
+check_network:
+	$(CASTRO_HOME)/Util/scripts/check_network.py $(NETWORK_DIR) $(CASTRO_AUTO_SOURCE_DIR)
+	@if [ ! -d $(CASTRO_AUTO_SOURCE_DIR) ]; then mkdir -p $(CASTRO_AUTO_SOURCE_DIR); fi
+	echo $(NETWORK_DIR) > $(CASTRO_AUTO_SOURCE_DIR)/NETWORK_USED
 
 # The default is to include the sponge functionality
 DEFINES += -DSPONGE
@@ -199,10 +218,6 @@ endif
 ifeq ($(USE_REACT), TRUE)
   Bdirs += Source/reactions
   DEFINES += -DREACTIONS
-endif
-
-ifeq ($(USE_SIMPLIFIED_SDC), TRUE)
-  DEFINES += -DSDC_EVOLVE_ENERGY
 endif
 
 ifeq ($(USE_TRUE_SDC), TRUE)
@@ -305,18 +320,6 @@ include $(MICROPHYSICS_HOME)/Make.Microphysics_extern
 Bpack += $(foreach dir, $(EXTERN_CORE), $(dir)/Make.package)
 Blocs += $(foreach dir, $(EXTERN_CORE), $(dir))
 
-
-
-#------------------------------------------------------------------------------
-# external libraries
-#------------------------------------------------------------------------------
-
-ifeq ($(USE_HDF5), TRUE)
-  INCLUDE_LOCATIONS += $(HDF5_DIR)/include
-  INCLUDE_LOCATIONS += $(HDF5_INCL)
-  LIBRARY_LOCATIONS += $(HDF5_DIR)/lib
-  LIBRARIES += -lhdf5 -lhdf5_fortran -lhdf5 -lz
-endif
 
 
 #------------------------------------------------------------------------------
