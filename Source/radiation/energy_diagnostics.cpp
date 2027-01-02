@@ -2,6 +2,8 @@
 
 #include <cstdio>
 #include <iostream>
+#include <numbers>
+
 using std::cout;
 using std::cerr;
 using std::endl;
@@ -16,10 +18,10 @@ Castro::do_energy_diagnostics()
 {
   int finest_level = parent->finestLevel();
 
-  int v = verbose;
-  v = (do_radiation && radiation->verbose > v) ? radiation->verbose : v;
+  int v = castro::verbose();
+  v = (castro::do_radiation() && radiation->verbose > v) ? radiation->verbose : v;
 
-  if (do_radiation && (v > 2 || (level == 0 && v > 0))) {
+  if (castro::do_radiation() && (v > 2 || (level == 0 && v > 0))) {
     Real prev_time = state[State_Type].prevTime();
     Real dt = parent->dtLevel(level);
 
@@ -60,8 +62,8 @@ Castro::do_energy_diagnostics()
       // additional 4*pi here because we want to weight them as covering
       // the full surface of a spherical shell.  This is compatible
       // with what volWgtSum does for volumes.
-      rr  *= (4.0 * M_PI);
-      rry *= (4.0 * M_PI);
+      rr  *= (4.0 * std::numbers::pi);
+      rry *= (4.0 * std::numbers::pi);
     }
 #elif (AMREX_SPACEDIM == 2)
     if (Geom().IsRZ()) {
@@ -69,8 +71,8 @@ Castro::do_energy_diagnostics()
       // been weighted by r in RZ coordinates.  We multiply by an
       // additional 2*pi here to be compatible with what volWgtSum
       // does for volumes.
-      rr  *= (2.0 * M_PI);
-      rry *= (2.0 * M_PI);
+      rr  *= (2.0 * std::numbers::pi);
+      rry *= (2.0 * std::numbers::pi);
     }
 #endif
 

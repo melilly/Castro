@@ -7,13 +7,12 @@
 
 #include <opacity.H>
 
+#include <format>
 #include <iostream>
 
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-
-#include <sstream>
 
 using namespace amrex;
 
@@ -96,8 +95,8 @@ void Radiation::read_static_params()
   }
 
   if (SolverType == SGFLDSolver) {
-    radiation::fspace_advection_type = 1;
-    if (radiation::comoving) {
+    radiation::set_fspace_advection_type(1);
+    if (radiation::comoving()) {
       Er_Lorentz_term = 0;
     }
     else {
@@ -161,10 +160,10 @@ void Radiation::read_static_params()
 
   // set up the extra plot variables
   {
-      if (radiation::plot_lambda) {
+      if (radiation::plot_lambda()) {
           icomp_lambda = plotvar_names.size();
 
-          if (!do_multigroup || radiation::limiter == 0) {
+          if (!do_multigroup || radiation::limiter() == 0) {
               plotvar_names.push_back("lambda");
           } else {
               for (int g=0; g<nGroups; ++g) {
@@ -174,7 +173,7 @@ void Radiation::read_static_params()
               }
           }
       }
-      if (radiation::plot_kappa_p) {
+      if (radiation::plot_kappa_p()) {
           icomp_kp = plotvar_names.size();
           if (!do_multigroup) {
               plotvar_names.push_back("kappa_P");
@@ -186,7 +185,7 @@ void Radiation::read_static_params()
               }
           }
       }
-      if (radiation::plot_kappa_r) {
+      if (radiation::plot_kappa_r()) {
           icomp_kr = plotvar_names.size();
           if (!do_multigroup) {
               plotvar_names.push_back("kappa_R");
@@ -198,7 +197,7 @@ void Radiation::read_static_params()
               }
           }
       }
-      if (radiation::plot_lab_Er) {
+      if (radiation::plot_lab_Er()) {
           icomp_lab_Er = plotvar_names.size();
           if (!do_multigroup) {
               plotvar_names.push_back("Erlab");
@@ -210,7 +209,7 @@ void Radiation::read_static_params()
               }
           }
       }
-      if (radiation::plot_lab_flux) {
+      if (radiation::plot_lab_flux()) {
           icomp_lab_Fr = plotvar_names.size();
           std::string frame = "lab";
           Vector<std::string> dimname;
@@ -233,7 +232,7 @@ void Radiation::read_static_params()
               }
           }
       }
-      if (radiation::plot_com_flux) {
+      if (radiation::plot_com_flux()) {
           icomp_com_Fr = plotvar_names.size();
           std::string frame = "com";
           Vector<std::string> dimname;
@@ -305,7 +304,7 @@ Radiation::Radiation(Amr* Parent, Castro* castro, int restart)
   }
 
   radtoE = 1.0;
-  //    radtoJ = c/(4.*M_PI);
+  //    radtoJ = c/(4 pi);
   Etorad = 1.0;
   radfluxtoF = 1.0;
 
@@ -321,10 +320,10 @@ Radiation::Radiation(Amr* Parent, Castro* castro, int restart)
   miniter  =  1;             pp.query("miniter", miniter);
   convergence_check_type = 0;
   pp.query("convergence_check_type", convergence_check_type);
-  if (SolverType == SGFLDSolver && radiation::limiter == 1) {
+  if (SolverType == SGFLDSolver && radiation::limiter() == 1) {
     amrex::Abort("SGFLDSolver does not support limiter = 1");
   }
-  if (SolverType == MGFLDSolver && radiation::limiter == 1) {
+  if (SolverType == MGFLDSolver && radiation::limiter() == 1) {
     amrex::Abort("MGFLDSolver does not support limiter = 1");
   }
 
@@ -423,8 +422,8 @@ Radiation::Radiation(Amr* Parent, Castro* castro, int restart)
     std::cout << "maxInIter = " << maxInIter << std::endl;
     std::cout << "delta_e_rat_dt_tol = " << delta_e_rat_dt_tol << std::endl;
     std::cout << "delta_T_rat_dt_tol = " << delta_T_rat_dt_tol << std::endl;
-    std::cout << "limiter  = " << radiation::limiter << std::endl;
-    std::cout << "closure  = " << radiation::closure << std::endl;
+    std::cout << "limiter  = " << radiation::limiter() << std::endl;
+    std::cout << "closure  = " << radiation::closure() << std::endl;
     std::cout << "update_limiter   = " << update_limiter << std::endl;
     std::cout << "update_planck    = " << update_planck << std::endl;
     std::cout << "update_rosseland = " << update_rosseland << std::endl;
@@ -444,12 +443,12 @@ Radiation::Radiation(Amr* Parent, Castro* castro, int restart)
     }
     if (SolverType == MGFLDSolver || SolverType == SGFLDSolver) {
       std::cout << "rad_hydro_combined = " << rad_hydro_combined << std::endl;
-      std::cout << "comoving = " << radiation::comoving << std::endl;
+      std::cout << "comoving = " << radiation::comoving() << std::endl;
     }
     if (SolverType == MGFLDSolver) {
-      std::cout << "fspace_advection_type = " << radiation::fspace_advection_type << std::endl;
+      std::cout << "fspace_advection_type = " << radiation::fspace_advection_type() << std::endl;
     }
-    if (SolverType == SGFLDSolver && radiation::comoving == 0) {
+    if (SolverType == SGFLDSolver && radiation::comoving() == 0) {
       std::cout << "Er_Lorentz_term = " << Er_Lorentz_term << std::endl;
     }
   }
@@ -647,27 +646,23 @@ void Radiation::checkPoint(int level,
   //
   if (ParallelDescriptor::IOProcessor()) {
     int oldprec = os.precision(20);
-    sprintf(buf, "delta_e_rat_level[%d]= ", level);
-    std::string DeltaString = buf;
+    auto DeltaString = std::format("delta_e_rat_level[{}]= ", level);
     os << DeltaString << delta_e_rat_level[level] << '\n';
-    sprintf(buf, "delta_T_rat_level[%d]= ", level);
-    DeltaString = buf;
+    DeltaString = std::format("delta_T_rat_level[{}]= ", level);
     os << DeltaString << delta_T_rat_level[level] << '\n';
     os.precision(oldprec);
   }
 
   // Path name construction stolen from AmrLevel::checkPoint
 
-  sprintf(buf, "Level_%d", level);
-  std::string Level = buf;
+  std::string Level = std::format("Level_{}", level);
 
   //
   // Write name of conservation flux register to header.
   //
-  sprintf(buf, "/RadFlux");
 
   std::string PathNameInHeader = Level;
-  PathNameInHeader += buf;
+  PathNameInHeader += "/RadFlux";
   if (ParallelDescriptor::IOProcessor()) {
     os << PathNameInHeader;
   }
@@ -691,7 +686,7 @@ void Radiation::checkPoint(int level,
       FullPathName += '/';
     }
     FullPathName += Level;
-    FullPathName += buf;
+    FullPathName += "/RadFlux";
     //
     // Output conservation flux register.
     //
@@ -1168,7 +1163,7 @@ void Radiation::state_update(MultiFab& state, MultiFab& frhoes)
 
             if (state_arr(i,j,k,UEINT) <= 0.e0_rt)
             {
-                frhoes_arr(i,j,k) = small_temp;
+                frhoes_arr(i,j,k) = castro::small_temp();
             }
             else
             {
@@ -1495,7 +1490,7 @@ void Radiation::get_planck_and_temp(MultiFab& fkp,
         {
             if (temp_arr(i,j,k) <= 0.e0_rt)
             {
-                temp_arr(i,j,k) = small_temp;
+                temp_arr(i,j,k) = castro::small_temp();
             }
             else
             {
@@ -1606,7 +1601,7 @@ void Radiation::get_rosseland(MultiFab& kappa_r,
 
               if (state_arr(i,j,k,UEINT) <= 0.e0_rt)
               {
-                  frhoe_arr(i,j,k) = small_temp;
+                  frhoe_arr(i,j,k) = castro::small_temp();
               }
               else
               {
@@ -2151,7 +2146,7 @@ void Radiation::scaledGradient(int level,
 
   MultiFab Erbtmp;
   if (nGrow_Er == 0) { // default value
-    if (radiation::limiter > 0) {
+    if (radiation::limiter() > 0) {
       const BoxArray& grids = parent->boxArray(level);
       const DistributionMapping& dmap = parent->DistributionMap(level);
       Erbtmp.define(grids,dmap,1,1);
@@ -2183,7 +2178,7 @@ void Radiation::scaledGradient(int level,
 
           auto R_arr = R[idim][mfi].array(Rcomp);
 
-          if (radiation::limiter == 0) {
+          if (radiation::limiter() == 0) {
 
               R[idim][mfi].setVal<RunOn::Device>(0.0, Rcomp);
 
@@ -2192,9 +2187,9 @@ void Radiation::scaledGradient(int level,
 
               int include_cross_terms = 0;
 
-              if (radiation::limiter == 1) {
+              if (radiation::limiter() == 1) {
                   include_cross_terms = 0;
-              } else if (radiation::limiter == 2) {
+              } else if (radiation::limiter() == 2) {
                   include_cross_terms = 1;
               } else {
                   amrex::Abort("Unknown limiter");
@@ -2559,7 +2554,7 @@ void Radiation::get_rosseland_v_dcf(MultiFab& kappa_r, MultiFab& v, MultiFab& dc
 
                 if (S_arr(i,j,k,UEINT) <= 0.e0_rt)
                 {
-                    temp_arr(i,j,k) = small_temp;
+                    temp_arr(i,j,k) = castro::small_temp();
                 }
                 else
                 {
@@ -2667,13 +2662,6 @@ void Radiation::update_dcf(MultiFab& dcf, MultiFab& etainv, MultiFab& kp, MultiF
     }
 
     dcf.FillBoundary(geom.periodicity());
-}
-
-void Radiation::EstTimeStep(Real & estdt, int level)
-{
-  Castro *castro        = dynamic_cast<Castro*>(&parent->getLevel(level));
-  const Geometry& geom = parent->Geom(level);
-  Real time = castro->get_state_data(Rad_Type).curTime();
 }
 
 void Radiation::set_current_group(int igroup)

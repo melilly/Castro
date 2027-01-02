@@ -1,5 +1,5 @@
 #include <Castro.H>
-#include <math.H>
+#include <Castro_math.H>
 
 using namespace amrex;
 
@@ -10,7 +10,7 @@ using namespace amrex;
 ///
 
 void
-Castro::construct_old_geom_source(MultiFab& source, MultiFab& state_in, Real time, Real dt)
+Castro::construct_old_geom_source(MultiFab& source, const MultiFab& state_in, Real time, Real dt)
 {
 
   amrex::ignore_unused(source);
@@ -22,11 +22,11 @@ Castro::construct_old_geom_source(MultiFab& source, MultiFab& state_in, Real tim
       return;
   }
 
-  if (use_geom_source == 0) {
+  if (castro::use_geom_source() == 0) {
       return;
   }
 
-#if AMREX_SPACEDIM == 2
+#if AMREX_SPACEDIM <= 2
   const Real strt_time = ParallelDescriptor::second();
 
   MultiFab geom_src(grids, dmap, source.nComp(), 0);
@@ -43,7 +43,7 @@ Castro::construct_old_geom_source(MultiFab& source, MultiFab& state_in, Real tim
 
   MultiFab::Saxpy(source, mult_factor, geom_src, 0, 0, source.nComp(), 0);  // NOLINT(readability-suspicious-call-argument)
 
-  if (verbose > 1)
+  if (castro::verbose() > 1)
   {
       const int IOProc = ParallelDescriptor::IOProcessorNumber();
       amrex::Real run_time = ParallelDescriptor::second() - strt_time;
@@ -65,8 +65,8 @@ Castro::construct_old_geom_source(MultiFab& source, MultiFab& state_in, Real tim
 
 
 void
-Castro::construct_new_geom_source(MultiFab& source, MultiFab& state_old,
-                                  MultiFab& state_new, Real time, Real dt)
+Castro::construct_new_geom_source(MultiFab& source, const MultiFab& state_old,
+                                  const MultiFab& state_new, Real time, Real dt)
 {
 
   amrex::ignore_unused(source);
@@ -79,11 +79,11 @@ Castro::construct_new_geom_source(MultiFab& source, MultiFab& state_old,
       return;
   }
 
-  if (use_geom_source == 0) {
+  if (castro::use_geom_source() == 0) {
       return;
   }
 
-#if AMREX_SPACEDIM == 2
+#if AMREX_SPACEDIM <= 2
   const Real strt_time = ParallelDescriptor::second();
 
   MultiFab geom_src(grids, dmap, source.nComp(), 0);
@@ -117,7 +117,7 @@ Castro::construct_new_geom_source(MultiFab& source, MultiFab& state_old,
 
   MultiFab::Saxpy(source, mult_factor, geom_src, 0, 0, source.nComp(), 0);   // NOLINT(readability-suspicious-call-argument)
 
-  if (verbose > 1)
+  if (castro::verbose() > 1)
   {
       const int IOProc   = ParallelDescriptor::IOProcessorNumber();
       Real      run_time = ParallelDescriptor::second() - strt_time;
@@ -139,7 +139,7 @@ Castro::construct_new_geom_source(MultiFab& source, MultiFab& state_old,
 
 
 void
-Castro::fill_RZ_geom_source (Real time, Real dt, MultiFab& cons_state, MultiFab& geom_src)
+Castro::fill_RZ_geom_source (Real time, Real dt, const MultiFab& cons_state, MultiFab& geom_src)
 {
 
   // Compute the geometric source for axisymmetric coordinates (R-Z)
@@ -183,7 +183,7 @@ Castro::fill_RZ_geom_source (Real time, Real dt, MultiFab& cons_state, MultiFab&
 
 
 void
-Castro::fill_RTheta_geom_source (Real time, Real dt, MultiFab& cons_state, MultiFab& geom_src)
+Castro::fill_RTheta_geom_source (Real time, Real dt, const MultiFab& cons_state, MultiFab& geom_src)
 {
 
   // Compute the geometric source resulting from taking the divergence of (rho U U)
@@ -212,18 +212,22 @@ Castro::fill_RTheta_geom_source (Real time, Real dt, MultiFab& cons_state, Multi
 
       // Cell-centered Spherical Radius and Theta
       Real r = prob_lo[0] + (static_cast<Real>(i) + 0.5_rt)*dx[0];
+      Real cottheta{};
+#if AMREX_SPACEDIM >= 2
       Real theta = prob_lo[1] + (static_cast<Real>(j) + 0.5_rt)*dx[1];
+      cottheta = cot(theta);
+#endif
 
       // radial momentum: F = rho (v_theta**2 + v_phi**2) / r
       src(i,j,k,UMX) = (U_arr(i,j,k,UMY) * U_arr(i,j,k,UMY) +
                         U_arr(i,j,k,UMZ) * U_arr(i,j,k,UMZ)) / (U_arr(i,j,k,URHO) * r);
 
       // Theta momentum F = rho v_phi**2 cot(theta) / r - rho v_r v_theta / r
-      src(i,j,k,UMY) = (U_arr(i,j,k,UMZ) * U_arr(i,j,k,UMZ) * cot(theta) -
+      src(i,j,k,UMY) = (U_arr(i,j,k,UMZ) * U_arr(i,j,k,UMZ) * cottheta -
                         U_arr(i,j,k,UMX) * U_arr(i,j,k,UMY)) / (U_arr(i,j,k,URHO) * r);
 
       // Phi momentum: F = - rho v_r v_phi / r - rho v_theta v_phi cot(theta) / r
-      src(i,j,k,UMZ) = (- U_arr(i,j,k,UMY) * U_arr(i,j,k,UMZ) * cot(theta) -
+      src(i,j,k,UMZ) = (- U_arr(i,j,k,UMY) * U_arr(i,j,k,UMZ) * cottheta -
                         U_arr(i,j,k,UMX) * U_arr(i,j,k,UMZ)) / (U_arr(i,j,k,URHO) * r);
 
     });

@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <climits>
+#include <format>
 
 #include <problem_initialize_state_data.H>
 
@@ -48,7 +49,7 @@ Castro::advance (Real time,
 
     wall_time_start = ParallelDescriptor::second();
 
-    MultiFab::RegionTag amrlevel_tag("AmrLevel_Level_" + std::to_string(level));
+    MultiFab::RegionTag amrlevel_tag(std::format("AmrLevel_Level_{}", level));
 
     Real dt_new = dt;
 
@@ -58,22 +59,31 @@ Castro::advance (Real time,
         max_level_to_advance = parent->finestLevel();
     }
 
+    // Capture every level's previous full-source history before any level
+    // swaps it. This matters when several levels advance without subcycling.
+    for (int lev = level; lev <= max_level_to_advance; ++lev) {
+        auto& cs = getLevel(lev);
+        if (castro::source_term_predictor()) {
+            cs.source_predictor.define(cs.grids, cs.dmap, NSRC, NUM_GROW_SRC);
+            cs.create_source_predictor(dt);
+        }
+    }
     for (int lev = level; lev <= max_level_to_advance; ++lev) {
         getLevel(lev).initialize_advance(time, dt, amr_iteration);
     }
 
     // Do the advance.
 
-    if (time_integration_method == CornerTransportUpwind || time_integration_method == SimplifiedSpectralDeferredCorrections) {
+    if (castro::time_integration_method() == CornerTransportUpwind || castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
 
         dt_new = std::min(dt_new, subcycle_advance_ctu(time, dt, amr_iteration, amr_ncycle));
 
 #ifndef MHD
 #ifndef AMREX_USE_GPU
 #ifdef TRUE_SDC
-    } else if (time_integration_method == SpectralDeferredCorrections) {
+    } else if (castro::time_integration_method() == SpectralDeferredCorrections) {
 
-      for (int iter = 0; iter < sdc_order+sdc_extra; ++iter) {
+      for (int iter = 0; iter < castro::sdc_order()+castro::sdc_extra(); ++iter) {
         sdc_iteration = iter;
         dt_new = do_advance_sdc(time, dt, amr_iteration, amr_ncycle);
       }
@@ -85,14 +95,14 @@ Castro::advance (Real time,
 
     // If the user requests, indicate that we want a regrid at the end of the step.
 
-    if (use_post_step_regrid == 1) {
+    if (castro::use_post_step_regrid() == 1) {
         post_step_regrid = 1;
     }
 
     for (int lev = level; lev <= max_level_to_advance; ++lev) {
 #ifdef GRAVITY
         // Update the point mass.
-        if (use_point_mass == 1) {
+        if (castro::use_point_mass() == 1) {
             getLevel(lev).pointmass_update(time, dt);
         }
 #endif
@@ -124,7 +134,7 @@ Castro::initialize_do_advance (Real time, Real dt)
 
 #ifdef RADIATION
     // make sure these are filled to avoid check/plot file errors:
-    if (do_radiation) {
+    if (castro::do_radiation()) {
       get_old_data(Rad_Type).setBndry(0.0);
       get_new_data(Rad_Type).setBndry(0.0);
     }
@@ -135,7 +145,7 @@ Castro::initialize_do_advance (Real time, Real dt)
 #endif
 
 #ifdef GRAVITY
-    if (moving_center == 1) {
+    if (castro::moving_center() == 1) {
         define_new_center(get_old_data(State_Type), time);
     }
 #endif
@@ -145,7 +155,7 @@ Castro::initialize_do_advance (Real time, Real dt)
     // zones. So we use a FillPatch using the state data to give us
     // Sborder, which does have ghost zones.
 
-    if (time_integration_method == CornerTransportUpwind || time_integration_method == SimplifiedSpectralDeferredCorrections) {
+    if (castro::time_integration_method() == CornerTransportUpwind || castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
 #ifdef MHD
       MultiFab& Bx_old = get_old_data(Mag_Type_x);
       MultiFab& By_old = get_old_data(Mag_Type_y);
@@ -173,7 +183,7 @@ Castro::initialize_do_advance (Real time, Real dt)
 #endif
                   Sborder, prev_time, NUM_GROW);
 
-    } else if (time_integration_method == SpectralDeferredCorrections) {
+    } else if (castro::time_integration_method() == SpectralDeferredCorrections) {
 
       // we'll handle the filling inside of do_advance_sdc
       Sborder.define(grids, dmap, NUM_STATE, NUM_GROW, MFInfo().SetTag("Sborder"));
@@ -190,23 +200,17 @@ Castro::initialize_do_advance (Real time, Real dt)
     Sborder.setVal(0.0, USHK, 1, Sborder.nGrow());
 #endif
 
-    // Create any correctors to the source term data. This must be done
-    // before the source term data is overwritten below. Note: we do
-    // not create the corrector source if we're currently retrying the
-    // step; we will already have done it, and aside from avoiding
-    // duplicate work, we have already lost the data needed to do this
-    // calculation since we overwrote the data from the previous step.
-
-    if (castro::time_integration_method == CornerTransportUpwind ||
-        castro::time_integration_method == SimplifiedSpectralDeferredCorrections) {
-        if (!in_retry) {
-            create_source_corrector();
-        }
+    // The first predictor was prepared before swapping the previous
+    // timestep's source endpoints. Later simplified-SDC iterations use the
+    // preceding iteration's full old/new sources, before overwriting them.
+    if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections &&
+        sdc_iteration > 0 && !in_retry) {
+        create_source_predictor(dt);
     }
 
     // Check for NaN's.
 
-    MultiFab& S_old = get_old_data(State_Type);
+    const MultiFab& S_old = get_old_data(State_Type);
 
     check_for_nan(S_old);
 
@@ -227,7 +231,7 @@ Castro::initialize_do_advance (Real time, Real dt)
         }
     }
 
-    if (castro::check_dt_before_advance && !is_first_step_on_this_level) {
+    if (castro::check_dt_before_advance() && !is_first_step_on_this_level) {
         int is_new = 0;
 
         // We only display the estTimeStep output if the validity check fails
@@ -241,7 +245,7 @@ Castro::initialize_do_advance (Real time, Real dt)
             estTimeStep_output = redirection.getCapturedOutput();
         }
 
-        if (castro::change_max * old_dt < dt) {
+        if (castro::change_max() * old_dt < dt) {
             status.success = false;
             std::cout << estTimeStep_output;
             status.reason = "pre-advance timestep validity check failed";
@@ -264,24 +268,24 @@ Castro::finalize_do_advance (Real time, Real dt)
 
     // Check if this timestep violated our stability criteria. Our idea is,
     // if the timestep created a velocity v and sound speed at the new time
-    // such that (v+c) * dt / dx < CFL / change_max, where CFL is the user's
+    // such that (v+c) * dt / dx > CFL * change_max, where CFL is the user's
     // chosen timestep constraint and change_max is the factor that determines
     // how much the timestep can change during an advance, consider the advance
     // to have failed. This prevents the timestep from shrinking too much,
     // whereas in computeNewDt change_max prevents the timestep from growing
     // too much. The same reasoning applies for the other timestep limiters.
 
-    if (castro::time_integration_method == CornerTransportUpwind ||
-        castro::time_integration_method == SimplifiedSpectralDeferredCorrections) {
-        if (castro::check_dt_after_advance) {
+    if (castro::time_integration_method() == CornerTransportUpwind ||
+        castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
+        if (castro::check_dt_after_advance()) {
 
             // But don't do this check if we're using simplified SDC and we're not yet
             // on the final SDC iteration, since we're not yet at the final advance.
 
             bool do_validity_check = true;
 
-            if (castro::time_integration_method == SimplifiedSpectralDeferredCorrections &&
-                sdc_iteration < sdc_iters - 1) {
+            if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections &&
+                sdc_iteration < castro::sdc_iters() - 1) {
                 do_validity_check = false;
             }
 
@@ -299,7 +303,7 @@ Castro::finalize_do_advance (Real time, Real dt)
                     estTimeStep_output = redirection.getCapturedOutput();
                 }
 
-                if (castro::change_max * new_dt < dt) {
+                if (castro::change_max() * new_dt < dt) {
                     status.success = false;
                     std::cout << estTimeStep_output;
                     status.reason = "post-advance timestep validity check failed";
@@ -310,7 +314,7 @@ Castro::finalize_do_advance (Real time, Real dt)
     }
 
 #ifdef RADIATION
-    if (!do_hydro && Radiation::rad_hydro_combined) {
+    if (!castro::do_hydro() && Radiation::rad_hydro_combined) {
         MultiFab& Er_old = get_old_data(Rad_Type);
         MultiFab& Er_new = get_new_data(Rad_Type);
         MultiFab::Copy(Er_new, Er_old, 0, 0, Er_old.nComp(), 0);
@@ -345,7 +349,7 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
     in_retry = 0;
     num_subcycles_taken = 1;
 
-    if (use_post_step_regrid == 1 && level > 0) {
+    if (castro::use_post_step_regrid() == 1 && level > 0) {
 
         if (getLevel(level-1).post_step_regrid == 1 && amr_iteration == 1) {
 
@@ -365,7 +369,7 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
     // before the swap.
 
 #ifdef RADIATION
-    if (do_radiation) {
+    if (castro::do_radiation()) {
         radiation->pre_timestep(level);
     }
 
@@ -378,22 +382,21 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
     // for setting the tolerances. This will be used in all level solves to follow.
     // This must be done before the swap because it relies on the new data.
 
-    if (level == 0 && do_grav == 1 && gravity->get_gravity_type() == "PoissonGrav") {
+    if (level == 0 && castro::do_grav() == 1 && gravity->get_gravity_type() == "PoissonGrav") {
         gravity->update_max_rhs();
     }
 #endif
 
-    // This array holds the source term corrector.
-
-    source_corrector.define(grids, dmap, NSRC, NUM_GROW_SRC);
-    source_corrector.setVal(0.0, NUM_GROW_SRC);
+    // Keep predictor history separate from the applied update correction.
+    source_update_corrector.define(grids, dmap, NSRC, 0);
+    source_update_corrector.setVal(0.0_rt);
 
     // Swap the new data from the last timestep into the old state data.
 
     swap_state_time_levels(dt);
 
 #ifdef GRAVITY
-    if (do_grav == 1) {
+    if (castro::do_grav() == 1) {
         gravity->swapTimeLevels(level);
     }
 #endif
@@ -409,12 +412,12 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
     const Real cur_time = state[State_Type].curTime();
     const Real dt_level = parent->dtLevel(level);
 
-    if (drive_initial_convection == 1 && cur_time <= drive_initial_convection_tmax) {
+    if (castro::drive_initial_convection() == 1 && cur_time <= castro::drive_initial_convection_tmax()) {
 
         // Calculate the new dt by comparing to the dt needed to get
         // to the next multiple of drive_initial_convection_reinit_period
 
-        const Real dtMod = std::fmod(cur_time, drive_initial_convection_reinit_period);
+        const Real dtMod = std::fmod(cur_time, castro::drive_initial_convection_reinit_period());
 
         Real reinit_dt;
 
@@ -423,12 +426,12 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
         // careful to avoid floating point issues.
 
 
-        if (std::abs(dtMod - drive_initial_convection_reinit_period) <=
+        if (std::abs(dtMod - castro::drive_initial_convection_reinit_period()) <=
             std::numeric_limits<Real>::epsilon() * cur_time) {
-                reinit_dt = drive_initial_convection_reinit_period +
-                    (drive_initial_convection_reinit_period - dtMod);
+                reinit_dt = castro::drive_initial_convection_reinit_period() +
+                    (castro::drive_initial_convection_reinit_period() - dtMod);
         } else {
-            reinit_dt = drive_initial_convection_reinit_period - dtMod;
+            reinit_dt = castro::drive_initial_convection_reinit_period() - dtMod;
         }
 
         if (reinit_dt < dt_level) {
@@ -509,7 +512,7 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
     qaux.define(grids, dmap, NQAUX, NUM_GROW);
 
 
-    if (sdc_order == 4) {
+    if (castro::sdc_order() == 4) {
       q_bar.define(grids, dmap, NQ, NUM_GROW);
       qaux_bar.define(grids, dmap, NQAUX, NUM_GROW);
 #ifdef DIFFUSION
@@ -517,7 +520,7 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
 #endif
     }
 
-    if (time_integration_method == SpectralDeferredCorrections) {
+    if (castro::time_integration_method() == SpectralDeferredCorrections) {
 
       k_new.resize(SDC_NODES);
 
@@ -582,7 +585,7 @@ Castro::initialize_advance(Real time, Real dt, int amr_iteration)
 #endif
 
 #ifdef REACTIONS
-    if (store_burn_weights == 1) {
+    if (castro::store_burn_weights() == 1) {
         burn_weights.setVal(0.0);
     }
 #endif
@@ -596,7 +599,7 @@ Castro::finalize_advance()
 {
     BL_PROFILE("Castro::finalize_advance()");
 
-    if (do_reflux == 1 && parent->subcyclingMode() != "None") {
+    if (castro::do_reflux() == 1 && parent->subcyclingMode() != "None") {
         FluxRegCrseInit();
         FluxRegFineAdd();
     }
@@ -606,7 +609,7 @@ Castro::finalize_advance()
     // the fluxes from the full timestep (this will be used
     // later during the reflux operation).
 
-    if (do_reflux == 1 && update_sources_after_reflux == 1 && parent->subcyclingMode() != "None") {
+    if (castro::do_reflux() == 1 && castro::update_sources_after_reflux() == 1 && parent->subcyclingMode() != "None") {
         for (int idir = 0; idir < AMREX_SPACEDIM; ++idir) {
             MultiFab::Copy(*mass_fluxes[idir], *fluxes[idir], URHO, 0, 1, 0);
         }
@@ -616,7 +619,7 @@ Castro::finalize_advance()
     q.clear();
     qaux.clear();
 
-    if (sdc_order == 4) {
+    if (castro::sdc_order() == 4) {
       q_bar.clear();
       qaux_bar.clear();
 #ifdef DIFFUSION
@@ -630,14 +633,15 @@ Castro::finalize_advance()
     lamborder.clear();
 #endif
 
-    source_corrector.clear();
+    source_predictor.clear();
+    // source_update_corrector must survive until post_timestep reflux.
 
     if (!keep_prev_state) {
         amrex::FillNull(prev_state);
     }
 
 #ifdef TRUE_SDC
-    if (time_integration_method == SpectralDeferredCorrections) {
+    if (castro::time_integration_method() == SpectralDeferredCorrections) {
       k_new.clear();
       A_new.clear();
       A_old.clear();
@@ -648,7 +652,12 @@ Castro::finalize_advance()
     }
 #endif
 
-    // Record how many zones we have advanced.
+    // Each level is finalized separately, even when advanced together.
+    // Count only this level's zones in the cumulative performance statistic.
+
+    num_zones_advanced += static_cast<Real>(grids.numPts()) / static_cast<Real>(getLevel(0).grids.numPts());
+
+    // For the per-advance timing report, count all levels advanced together.
 
     int max_level_to_advance = level;
 
@@ -662,13 +671,11 @@ Castro::finalize_advance()
         num_pts_advanced += getLevel(lev).grids.numPts();
     }
 
-    num_zones_advanced += static_cast<Real>(num_pts_advanced) / static_cast<Real>(getLevel(0).grids.numPts());
-
     Real wall_time = ParallelDescriptor::second() - wall_time_start;
 
     Real fom_advance = static_cast<Real>(num_pts_advanced) / wall_time / 1.e6;
 
-    if (verbose >= 1) {
+    if (castro::verbose() >= 1) {
         if (max_level_to_advance > 0) {
             if (level == 0) {
                 amrex::Print() << "  Zones advanced per microsecond from level " << level << " to level "

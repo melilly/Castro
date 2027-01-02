@@ -1,22 +1,20 @@
 name: check runtime params
 
 on:
-  push:
-    branches:
-      - development
-      - main
   pull_request:
     branches:
       - development
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check-runtime-params:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - uses: actions/checkout@v7
 
       - name: Get submodules
         run: |
@@ -28,10 +26,18 @@ jobs:
           cd ../..
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.14'
 
       - name: Run check-params
         run: |
           PYTHONPATH=external/Microphysics/util/build_scripts python .github/workflows/check_params.py .
+
+      - name: Check runtime parameter access
+        env:
+          PYTHONPATH: external/Microphysics/util/build_scripts
+        run: |
+          python .github/workflows/test_param_access.py
+          git ls-files -z '*.H' '*.h' '*.hh' '*.hpp' '*.inl' '*.cuh' '*.cpp' '*.cc' '*.cxx' '*.cu' |
+            xargs -0 python Source/driver/check_param_access.py

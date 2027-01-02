@@ -1,5 +1,7 @@
 # sources used with hydro
 
+CEXE_headers += Castro_hydro.H
+
 ifneq ($(USE_MHD),TRUE)
   CEXE_sources += Castro_hydro.cpp
   CEXE_sources += Castro_ctu_hydro.cpp
@@ -47,5 +49,6 @@ ifneq ($(DIM), 1)
 endif
 
 ifneq ($(USE_MHD),TRUE)
+CEXE_headers += edge_state_thermo.H
 CEXE_sources += edge_util.cpp
 endif

@@ -1,5 +1,6 @@
 #include <Castro.H>
 #include <Castro_util.H>
+#include <edge_state_thermo.H>
 
 #ifdef RADIATION
 #include <Radiation.H>
@@ -60,6 +61,7 @@ Castro::trans_single(const Box& bx,
                         vol,
 #endif
                         hdt, cdtdx);
+
 }
 
 
@@ -105,9 +107,32 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
     const auto problo = geom.ProbLoArray();
 #endif
 
-    bool reset_density = transverse_reset_density;
-    bool reset_rhoe = transverse_reset_rhoe;
-    Real small_p = small_pres;
+    int ilo = 0;
+    int jlo = 0;
+    int klo = 0;
+
+    int ihi = 0;
+    int jhi = 0;
+    int khi = 0;
+
+    if (idir_t == 0) {
+        ihi = 1;
+    } else if (idir_t == 1) {
+        jhi = 1;
+    } else {
+        khi = 1;
+    }
+
+    if (idir_n == 0) {
+        ilo += d;
+        ihi += d;
+    } else if (idir_n == 1) {
+        jlo += d;
+        jhi += d;
+    } else {
+        klo += d;
+        khi += d;
+    }
 
     amrex::ParallelFor(bx,
     [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
@@ -117,76 +142,43 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
         // (i, i+1) in the x-direction, and similarly for
         // the y- and z- directions.
 
-        int il = i;
-        int jl = j;
-        int kl = k;
+        const int il = i + ilo;
+        const int jl = j + jlo;  // NOLINT(misc-confusable-identifiers)
+        const int kl = k + klo;
 
-        int ir = i;
-        int jr = j;
-        int kr = k;
-
-        // set the face indices in the transverse direction
-
-        if (idir_t == 0) {
-          ir = i+1;
-          jr = j;
-          kr = k;
-
-        } else if (idir_t == 1) {
-          ir = i;
-          jr = j+1;
-          kr = k;
-
-        } else {
-          ir = i;
-          jr = j;
-          kr = k+1;
-        }
-
-        // We're handling both the plus and minus states;
-        // for the minus state we're shifting one zone to
-        // the left in our chosen direction.
-
-        if (idir_n == 0) {
-          il += d;
-          ir += d;
-
-        } else if (idir_n == 1) {
-          jl += d;
-          jr += d;
-
-        } else {
-          kl += d;
-          kr += d;
-        }
+        const int ir = i + ihi;
+        const int jr = j + jhi;
+        const int kr = k + khi;
 
         // Update all of the passively-advected quantities with the
         // transverse term and convert back to the primitive quantity.
 
 #if AMREX_SPACEDIM == 2
         const Real volinv = 1.0_rt / vol(il,jl,kl);
+        const Real rrnew = q_arr(i,j,k,QRHO) - hdt * (area_t(ir,jr,kr) * flux_t(ir,jr,kr,URHO) -
+                                                area_t(il,jl,kl) * flux_t(il,jl,kl,URHO)) * volinv;
+#else
+        const Real rrnew = q_arr(i,j,k,QRHO) - cdtdx * (flux_t(ir,jr,kr,URHO) - flux_t(il,jl,kl,URHO));
 #endif
+
         for (int ipassive = 0; ipassive < npassive; ipassive++) {
             const int n = upassmap(ipassive);
             const int nqp = qpassmap(ipassive);
-
 #if AMREX_SPACEDIM == 2
-            Real rrnew = q_arr(i,j,k,QRHO) - hdt * (area_t(ir,jr,kr) * flux_t(ir,jr,kr,URHO) -
-                                                area_t(il,jl,kl) * flux_t(il,jl,kl,URHO)) * volinv;
-            Real compu = q_arr(i,j,k,QRHO) * q_arr(i,j,k,nqp) - hdt * (area_t(ir,jr,kr) * flux_t(ir,jr,kr,n) -
-                                                               area_t(il,jl,kl) * flux_t(il,jl,kl,n)) * volinv;
-            qo_arr(i,j,k,nqp) = compu / rrnew;
+            const Real compu = q_arr(i,j,k,QRHO) * q_arr(i,j,k,nqp) -
+                hdt * (area_t(ir,jr,kr) * flux_t(ir,jr,kr,n) -
+                       area_t(il,jl,kl) * flux_t(il,jl,kl,n)) * volinv;
 #else
-            Real rrnew = q_arr(i,j,k,QRHO) - cdtdx * (flux_t(ir,jr,kr,URHO) - flux_t(il,jl,kl,URHO));
-            Real compu = q_arr(i,j,k,QRHO) * q_arr(i,j,k,nqp) - cdtdx * (flux_t(ir,jr,kr,n) - flux_t(il,jl,kl,n));
-            qo_arr(i,j,k,nqp) = compu / rrnew;
+            const Real compu = q_arr(i,j,k,QRHO) * q_arr(i,j,k,nqp) -
+                cdtdx * (flux_t(ir,jr,kr,n) - flux_t(il,jl,kl,n));
 #endif
+            qo_arr(i,j,k,nqp) = compu / rrnew;
         }
 
-        Real pgp  = q_t(ir,jr,kr,GDPRES);
-        Real pgm  = q_t(il,jl,kl,GDPRES);
-        Real ugp  = q_t(ir,jr,kr,GDU+idir_t);
-        Real ugm  = q_t(il,jl,kl,GDU+idir_t);
+        const Real pgp  = q_t(ir,jr,kr,GDPRES);
+        const Real pgm  = q_t(il,jl,kl,GDPRES);
+        const Real ugp  = q_t(ir,jr,kr,GDU+idir_t);
+        const Real ugm  = q_t(il,jl,kl,GDU+idir_t);
 
 #ifdef RADIATION
         Real lambda[NGROUPS];
@@ -238,14 +230,14 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
             dre += -cdtdx * luge[g];
         }
 
-        if (radiation::fspace_advection_type == 1 && radiation::comoving) {
+        if (radiation::fspace_advection_type() == 1 && radiation::comoving()) {
             for (int g = 0; g < NGROUPS; ++g) {
                 Real eddf = Edd_factor(lambda[g]);
                 Real f1 = 0.5_rt * (1.0_rt - eddf);
                 der[g] = cdtdx * uav * f1 * (ergp[g] - ergm[g]);
             }
         }
-        else if (radiation::fspace_advection_type == 2) {
+        else if (radiation::fspace_advection_type() == 2) {
 #if AMREX_SPACEDIM == 2
             Real divu = (area_t(ir,jr,kr) * ugp - area_t(il,jl,kl) * ugm) * volinv;
             for (int g = 0; g < NGROUPS; g++) {
@@ -284,8 +276,8 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
 
 #if AMREX_SPACEDIM == 2
         // Add transverse predictor
-        Real rrnewn = rrn - hdt * (area_t(ir,jr,kr) * flux_t(ir,jr,kr,URHO) -
-                                   area_t(il,jl,kl) * flux_t(il,jl,kl,URHO)) * volinv;
+
+        Real rrnewn = rrnew;
 
         // Note that pressure may be treated specially here, depending on
         // the geometry.  Our y-interface equation for (rho u) is:
@@ -344,13 +336,21 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
 
 #else
         // Add transverse predictor
-        Real rrnewn = rrn - cdtdx * (flux_t(ir,jr,kr,URHO)  - flux_t(il,jl,kl,URHO));
+        Real rrnewn = rrnew;
         Real runewn = run - cdtdx * (flux_t(ir,jr,kr,UMX)   - flux_t(il,jl,kl,UMX));
         Real rvnewn = rvn - cdtdx * (flux_t(ir,jr,kr,UMY)   - flux_t(il,jl,kl,UMY));
         Real rwnewn = rwn - cdtdx * (flux_t(ir,jr,kr,UMZ)   - flux_t(il,jl,kl,UMZ));
         Real renewn = ren - cdtdx * (flux_t(ir,jr,kr,UEDEN) - flux_t(il,jl,kl,UEDEN));
 #ifdef RADIATION
-        runewn = runewn + dmom;
+        if (idir_t == 0) {
+            runewn = runewn + dmom;
+        }
+        else if (idir_t == 1) {
+            rvnewn = rvnewn + dmom;
+        }
+        else {
+            rwnewn = rwnewn + dmom;
+        }
         renewn = renewn + dre;
         Real ernewn[NGROUPS];
         for (int g = 0; g < NGROUPS; ++g) {
@@ -361,7 +361,7 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
 
         // Reset to original value if adding transverse terms made density negative
         bool reset_state = false;
-        if (reset_density && rrnewn < 0.0_rt) {
+        if (castro::transverse_reset_density() && rrnewn < 0.0_rt) {
             rrnewn = rrn;
             runewn = run;
             rvnewn = rvn;
@@ -382,8 +382,8 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
         // Reset to original value if adding transverse terms made any mass fraction invalid.
 
         for (int n = 0; n < NumSpec; ++n) {
-            if (qo_arr(i,j,k,n+QFS) > 1.0_rt + castro::abundance_failure_tolerance ||
-                qo_arr(i,j,k,n+QFS) < -castro::abundance_failure_tolerance) {
+            if (qo_arr(i,j,k,n+QFS) > 1.0_rt + castro::abundance_failure_tolerance() ||
+                qo_arr(i,j,k,n+QFS) < -castro::abundance_failure_tolerance()) {
                 rrnewn = rrn;
                 runewn = run;
                 rvnewn = rvn;
@@ -405,7 +405,8 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
 
         // Convert back to primitive form
         qo_arr(i,j,k,QRHO) = rrnewn;
-        Real rhoinv = 1.0_rt / rrnewn;
+        const Real rhoinv = 1.0_rt / rrnewn;
+
         qo_arr(i,j,k,QU) = runewn * rhoinv;
         qo_arr(i,j,k,QV) = rvnewn * rhoinv;
         qo_arr(i,j,k,QW) = rwnewn * rhoinv;
@@ -417,7 +418,7 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
         if (!reset_state) {
             // do the transverse terms for p, gamma, and rhoe, as necessary
 
-            if (reset_rhoe == 1 && qo_arr(i,j,k,QREINT) <= 0.0_rt) {
+            if (castro::transverse_reset_rhoe() == 1 && qo_arr(i,j,k,QREINT) <= 0.0_rt) {
                 // If it is negative, reset the internal energy by
                 // using the discretized expression for updating (rho e).
 #if AMREX_SPACEDIM == 2
@@ -438,14 +439,18 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
             }
 
             // Pretend QREINT has been fixed
-            // We can get pressure update via eos or using p-evolution equation
+            // Pure hydro defers its EOS update to the final repair below.
+            // Radiation needs the intermediate pressure for its bookkeeping.
 
-            if (transverse_use_eos) {
+#ifdef RADIATION
+            if (castro::transverse_use_eos()) {
 
                 // With the EOS route:
                 eos_rep_t eos_state;
                 eos_state.rho = rrnewn;
-                eos_state.e = qo_arr(i,j,k,QREINT) / rrnewn;
+                eos_state.e = qo_arr(i,j,k,QREINT) * rhoinv;
+                eos_state.T = castro::T_guess();
+
                 for (int n = 0; n < NumSpec; n++) {
                     eos_state.xn[n] = qo_arr(i,j,k,QFS+n);
                 }
@@ -457,9 +462,13 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
                 eos(eos_input_re, eos_state);
 
                 Real pnewn = eos_state.p;
-                qo_arr(i,j,k,QPRES) = amrex::max(pnewn, small_p);
+                qo_arr(i,j,k,QPRES) = amrex::max(pnewn, castro::small_pres());
 
-            } else {
+            } else
+#else
+            if (!castro::transverse_use_eos())
+#endif
+            {
 
                 // Add the transverse term to the p evolution eq here.
 #if AMREX_SPACEDIM == 2
@@ -468,7 +477,7 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
 #else
                 Real pnewn = q_arr(i,j,k,QPRES) - cdtdx * (dup + pav * du * (gamc - 1.0_rt));
 #endif
-                qo_arr(i,j,k,QPRES) = amrex::max(pnewn, small_p);
+                qo_arr(i,j,k,QPRES) = amrex::max(pnewn, castro::small_pres());
             }
         }
         else {
@@ -491,6 +500,10 @@ Castro::actual_trans_single(const Box& bx,  // NOLINT(readability-convert-member
             qo_arr(i,j,k,QREITOT) += qo_arr(i,j,k,QRAD + g);
         }
 #endif
+
+        hydro::reset_edge_state_thermo(i, j, k, qo_arr,
+                                       castro::transverse_use_eos(), castro::transverse_reset_rhoe(),
+                                       castro::small_temp(), castro::small_pres());
 
     });
 
@@ -573,10 +586,6 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
                            Array4<Real const> const& q_t2,
                            Real cdtdx_t1, Real cdtdx_t2)
 {
-
-    bool reset_density = transverse_reset_density;
-    bool reset_rhoe = transverse_reset_rhoe;
-    Real small_p = small_pres;
 
     amrex::ParallelFor(bx,
     [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
@@ -663,31 +672,32 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         // Update all of the passively-advected quantities with the
         // transverse terms and convert back to the primitive quantity.
 
+        const Real rrn = q_arr(i,j,k,QRHO);
+        const Real rrnew = rrn - cdtdx_t1 * (flux_t1(ir_t1,jr_t1,kr_t1,URHO) -
+                                        flux_t1(il_t1,jl_t1,kl_t1,URHO))
+                          - cdtdx_t2 * (flux_t2(ir_t2,jr_t2,kr_t2,URHO) -
+                                        flux_t2(il_t2,jl_t2,kl_t2,URHO));
+
         for (int ipassive = 0; ipassive < npassive; ++ipassive) {
             const int n = upassmap(ipassive);
             const int nqp = qpassmap(ipassive);
 
-            Real rrn = q_arr(i,j,k,QRHO);
             Real compn = rrn * q_arr(i,j,k,nqp);
-            Real rrnewn = rrn - cdtdx_t1 * (flux_t1(ir_t1,jr_t1,kr_t1,URHO) -
-                                            flux_t1(il_t1,jl_t1,kl_t1,URHO))
-                              - cdtdx_t2 * (flux_t2(ir_t2,jr_t2,kr_t2,URHO) -
-                                            flux_t2(il_t2,jl_t2,kl_t2,URHO));
             Real compnn = compn - cdtdx_t1 * (flux_t1(ir_t1,jr_t1,kr_t1,n) -
                                               flux_t1(il_t1,jl_t1,kl_t1,n))
                                 - cdtdx_t2 * (flux_t2(ir_t2,jr_t2,kr_t2,n) -
                                               flux_t2(il_t2,jl_t2,kl_t2,n));
 
-            qo_arr(i,j,k,nqp) = compnn / rrnewn;
+            qo_arr(i,j,k,nqp) = compnn / rrnew;
         }
 
         // Add the transverse differences to the normal states for the
         // fluid variables.
 
-        Real pgt1p  = q_t1(ir_t1,jr_t1,kr_t1,GDPRES);
-        Real pgt1m  = q_t1(il_t1,jl_t1,kl_t1,GDPRES);
-        Real ugt1p  = q_t1(ir_t1,jr_t1,kr_t1,GDU+idir_t1);
-        Real ugt1m  = q_t1(il_t1,jl_t1,kl_t1,GDU+idir_t1);
+        const Real pgt1p  = q_t1(ir_t1,jr_t1,kr_t1,GDPRES);
+        const Real pgt1m  = q_t1(il_t1,jl_t1,kl_t1,GDPRES);
+        const Real ugt1p  = q_t1(ir_t1,jr_t1,kr_t1,GDU+idir_t1);
+        const Real ugt1m  = q_t1(il_t1,jl_t1,kl_t1,GDU+idir_t1);
 #ifdef RADIATION
         Real ergt1p[NGROUPS];
         Real ergt1m[NGROUPS];
@@ -697,10 +707,10 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         }
 #endif
 
-        Real pgt2p  = q_t2(ir_t2,jr_t2,kr_t2,GDPRES);
-        Real pgt2m  = q_t2(il_t2,jl_t2,kl_t2,GDPRES);
-        Real ugt2p  = q_t2(ir_t2,jr_t2,kr_t2,GDU+idir_t2);
-        Real ugt2m  = q_t2(il_t2,jl_t2,kl_t2,GDU+idir_t2);
+        const Real pgt2p  = q_t2(ir_t2,jr_t2,kr_t2,GDPRES);
+        const Real pgt2m  = q_t2(il_t2,jl_t2,kl_t2,GDPRES);
+        const Real ugt2p  = q_t2(ir_t2,jr_t2,kr_t2,GDU+idir_t2);
+        const Real ugt2m  = q_t2(il_t2,jl_t2,kl_t2,GDU+idir_t2);
 #ifdef RADIATION
         Real ergt2p[NGROUPS];
         Real ergt2m[NGROUPS];
@@ -710,22 +720,22 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         }
 #endif
 
-        Real dupt1 = pgt1p * ugt1p - pgt1m * ugt1m;
-        Real pt1av = 0.5_rt * (pgt1p + pgt1m);
-        Real dut1 = ugt1p - ugt1m;
+        const Real dupt1 = pgt1p * ugt1p - pgt1m * ugt1m;
+        const Real pt1av = 0.5_rt * (pgt1p + pgt1m);
+        const Real dut1 = ugt1p - ugt1m;
 #ifdef RADIATION
-        Real pt1new = cdtdx_t1 * (dupt1 + pt1av * dut1 * (qaux_arr(iln,jln,kln,QGAMCG) - 1.0_rt));
+        const Real pt1new = cdtdx_t1 * (dupt1 + pt1av * dut1 * (qaux_arr(iln,jln,kln,QGAMCG) - 1.0_rt));
 #else
-        Real pt1new = cdtdx_t1 * (dupt1 + pt1av * dut1 * (qaux_arr(iln,jln,kln,QGAMC) - 1.0_rt));
+        const Real pt1new = cdtdx_t1 * (dupt1 + pt1av * dut1 * (qaux_arr(iln,jln,kln,QGAMC) - 1.0_rt));
 #endif
 
-        Real dupt2 = pgt2p * ugt2p - pgt2m * ugt2m;
-        Real pt2av = 0.5_rt * (pgt2p + pgt2m);
-        Real dut2 = ugt2p - ugt2m;
+        const Real dupt2 = pgt2p * ugt2p - pgt2m * ugt2m;
+        const Real pt2av = 0.5_rt * (pgt2p + pgt2m);
+        const Real dut2 = ugt2p - ugt2m;
 #ifdef RADIATION
-        Real pt2new = cdtdx_t2 * (dupt2 + pt2av * dut2 * (qaux_arr(iln,jln,kln,QGAMCG) - 1.0_rt));
+        const Real pt2new = cdtdx_t2 * (dupt2 + pt2av * dut2 * (qaux_arr(iln,jln,kln,QGAMCG) - 1.0_rt));
 #else
-        Real pt2new = cdtdx_t2 * (dupt2 + pt2av * dut2 * (qaux_arr(iln,jln,kln,QGAMC) - 1.0_rt));
+        const Real pt2new = cdtdx_t2 * (dupt2 + pt2av * dut2 * (qaux_arr(iln,jln,kln,QGAMC) - 1.0_rt));
 #endif
 
 #ifdef RADIATION
@@ -751,7 +761,7 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
 
         Real der[NGROUPS];
 
-        if (radiation::fspace_advection_type == 1 && radiation::comoving) {
+        if (radiation::fspace_advection_type() == 1 && radiation::comoving()) {
             for (int g = 0; g < NGROUPS; ++g) {
                 Real eddf = Edd_factor(lambda[g]);
                 Real f1 = 0.5_rt * (1.0_rt - eddf);
@@ -759,7 +769,7 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
                                cdtdx_t2 * 0.5_rt * (ugt2p + ugt2m) * (ergt2p[g] - ergt2m[g]));
             }
         }
-        else if (radiation::fspace_advection_type == 2) {
+        else if (radiation::fspace_advection_type() == 2) {
             for (int g = 0; g < NGROUPS; ++g) {
                 Real eddf = Edd_factor(lambda[g]);
                 Real f1 = 0.5_rt * (1.0_rt - eddf);
@@ -775,7 +785,6 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
 #endif
 
         // Convert to conservation form
-        Real rrn = q_arr(i,j,k,QRHO);
         Real run = rrn * q_arr(i,j,k,QU);
         Real rvn = rrn * q_arr(i,j,k,QV);
         Real rwn = rrn * q_arr(i,j,k,QW);
@@ -789,10 +798,7 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
 #endif
 
         // Add transverse predictor
-        Real rrnewn = rrn - cdtdx_t1 * (flux_t1(ir_t1,jr_t1,kr_t1,URHO) -
-                                        flux_t1(il_t1,jl_t1,kl_t1,URHO))
-                          - cdtdx_t2 * (flux_t2(ir_t2,jr_t2,kr_t2,URHO) -
-                                        flux_t2(il_t2,jl_t2,kl_t2,URHO));
+        Real rrnewn = rrnew;
         Real runewn = run - cdtdx_t1 * (flux_t1(ir_t1,jr_t1,kr_t1,UMX) -
                                         flux_t1(il_t1,jl_t1,kl_t1,UMX))
                           - cdtdx_t2 * (flux_t2(ir_t2,jr_t2,kr_t2,UMX) -
@@ -837,7 +843,7 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         // Reset to original value if adding transverse terms
         // made density negative
         bool reset_state = false;
-        if (reset_density && rrnewn < 0.0_rt) {
+        if (castro::transverse_reset_density() && rrnewn < 0.0_rt) {
             rrnewn = rrn;
             runewn = run;
             rvnewn = rvn;
@@ -858,8 +864,8 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         // Reset to original value if adding transverse terms made any mass fraction invalid.
 
         for (int n = 0; n < NumSpec; ++n) {
-            if (qo_arr(i,j,k,n+QFS) > 1.0_rt + castro::abundance_failure_tolerance ||
-                qo_arr(i,j,k,n+QFS) < -castro::abundance_failure_tolerance) {
+            if (qo_arr(i,j,k,n+QFS) > 1.0_rt + castro::abundance_failure_tolerance() ||
+                qo_arr(i,j,k,n+QFS) < -castro::abundance_failure_tolerance()) {
                 rrnewn = rrn;
                 runewn = run;
                 rvnewn = rvn;
@@ -880,16 +886,17 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
         }
 
         qo_arr(i,j,k,QRHO) = rrnewn;
+
         qo_arr(i,j,k,QU) = runewn / rrnewn;
         qo_arr(i,j,k,QV) = rvnewn / rrnewn;
         qo_arr(i,j,k,QW) = rwnewn / rrnewn;
 
         // note: we run the risk of (rho e) being negative here
-        Real rhoekenn = 0.5_rt * (runewn * runewn + rvnewn * rvnewn + rwnewn * rwnewn) / rrnewn;
+        const Real rhoekenn = 0.5_rt * (runewn * runewn + rvnewn * rvnewn + rwnewn * rwnewn) / rrnewn;
         qo_arr(i,j,k,QREINT) = renewn - rhoekenn;
 
         if (!reset_state) {
-            if (reset_rhoe == 1 && qo_arr(i,j,k,QREINT) <= 0.0_rt) {
+            if (castro::transverse_reset_rhoe() == 1 && qo_arr(i,j,k,QREINT) <= 0.0_rt) {
                 // If it is negative, reset the internal energy by
                 // using the discretized expression for updating
                 // (rho e).
@@ -909,14 +916,18 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
             }
 
             // Pretend QREINT has been fixed
-            // We can get pressure update via eos or using p-evolution equation
+            // Pure hydro defers its EOS update to the final repair below.
+            // Radiation needs the intermediate pressure for its bookkeeping.
 
-            if (transverse_use_eos) {
+#ifdef RADIATION
+            if (castro::transverse_use_eos()) {
 
                 // With the EOS route:
                 eos_rep_t eos_state;
                 eos_state.rho = rrnewn;
                 eos_state.e = qo_arr(i,j,k,QREINT) / rrnewn;
+                eos_state.T = castro::T_guess();
+
                 for (int n = 0; n < NumSpec; n++) {
                     eos_state.xn[n] = qo_arr(i,j,k,QFS+n);
                 }
@@ -928,7 +939,11 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
                 eos(eos_input_re, eos_state);
                 qo_arr(i,j,k,QPRES) = eos_state.p;
 
-            } else {
+            } else
+#else
+            if (!castro::transverse_use_eos())
+#endif
+            {
 
                 // add the transverse term to the p evolution eq here
                 Real pnewn = q_arr(i,j,k,QPRES) - pt1new - pt2new;
@@ -941,7 +956,13 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
             qo_arr(i,j,k,QREINT) = q_arr(i,j,k,QREINT);
         }
 
-        qo_arr(i,j,k,QPRES) = amrex::max(qo_arr(i,j,k,QPRES), small_p);
+#ifdef RADIATION
+        qo_arr(i,j,k,QPRES) = amrex::max(qo_arr(i,j,k,QPRES), castro::small_pres());
+#else
+        if (!castro::transverse_use_eos()) {
+            qo_arr(i,j,k,QPRES) = amrex::max(qo_arr(i,j,k,QPRES), castro::small_pres());
+        }
+#endif
 
 #ifdef RADIATION
         for (int g = 0; g < NGROUPS; ++g) {
@@ -958,6 +979,10 @@ Castro::actual_trans_final(const Box& bx,  // NOLINT(readability-convert-member-
             qo_arr(i,j,k,QREITOT) += qo_arr(i,j,k,QRAD+g);
         }
 #endif
+
+        hydro::reset_edge_state_thermo(i, j, k, qo_arr,
+                                       castro::transverse_use_eos(), castro::transverse_reset_rhoe(),
+                                       castro::small_temp(), castro::small_pres());
 
     });
 

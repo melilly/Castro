@@ -2,6 +2,7 @@
 
 #include <advection_util.H>
 #include <flatten.H>
+#include <mhd_sizes.H>
 
 using namespace amrex;
 
@@ -10,11 +11,11 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
 {
       advance_status status {};
 
-      if (!do_hydro) {
+      if (!castro::do_hydro()) {
           return status;
       }
 
-      if (verbose && ParallelDescriptor::IOProcessor())
+      if (castro::verbose() && ParallelDescriptor::IOProcessor())
         std::cout << "... mhd ...!!! " << std::endl << std::endl;
 
       const auto dx = geom.CellSizeArray();
@@ -45,6 +46,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
     {
 
       FArrayBox flux[AMREX_SPACEDIM], E[AMREX_SPACEDIM];
+      FArrayBox qe[AMREX_SPACEDIM];
 
       FArrayBox q;
       FArrayBox qaux;
@@ -140,6 +142,10 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           auto flxx_arr = flux[0].array();
           auto elix_flxx = flux[0].elixir();
 
+          qe[0].resize(nbxf, MHD_NGDNV);
+          auto qx_gdnv = qe[0].array();
+          auto elix_qx_gdnv = qe[0].elixir();
+
           E[0].resize(nbxe);
           auto Ex_arr = E[0].array();
           auto elix_Ex = E[0].elixir();
@@ -148,6 +154,10 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           auto flxy_arr = flux[1].array();
           auto elix_flxy = flux[1].elixir();
 
+          qe[1].resize(nbyf, MHD_NGDNV);
+          auto qy_gdnv = qe[1].array();
+          auto elix_qy_gdnv = qe[1].elixir();
+
           E[1].resize(nbye);
           auto Ey_arr = E[1].array();
           auto elix_Ey = E[1].elixir();
@@ -155,6 +165,10 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           flux[2].resize(nbzf, NUM_STATE+3);
           auto flxz_arr = flux[2].array();
           auto elix_flxz = flux[2].elixir();
+
+          qe[2].resize(nbzf, MHD_NGDNV);
+          auto qz_gdnv = qe[2].array();
+          auto elix_qz_gdnv = qe[2].elixir();
 
           E[2].resize(nbze);
           auto Ez_arr = E[2].array();
@@ -175,7 +189,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           auto elix_src_q = srcQ.elixir();
 
           Array4<Real> const old_src_arr = old_source.array(mfi);
-          Array4<Real> const src_corr_arr = source_corrector.array(mfi);
+          Array4<Real> const src_corr_arr = castro::source_term_predictor() ? source_predictor.array(mfi) : Array4<Real>{};
 
           ctoprim(bx_gc, time,
                   u_arr,
@@ -197,7 +211,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           auto flatn_arr = flatn.array();
           auto elix_flatn = flatn.elixir();
 
-          if (use_flattening == 0) {
+          if (castro::use_flattening() == 0) {
             amrex::ParallelFor(bxi,
             [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
             {
@@ -243,7 +257,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
 
           for (int idir = 0; idir < AMREX_SPACEDIM; idir++) {
 
-            if (ppm_type == 0) {
+            if (castro::ppm_type() == 0) {
               plm(bxi, idir,
                   q_arr, qaux_arr, flatn_arr,
                   Bx_arr, By_arr, Bz_arr,
@@ -542,7 +556,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           // We need to compute these on a box 1 larger in the transverse directions
           // than we'd need for hydro alone due to the electric update
 
-          hlld(nbx1, qtmp_left_arr, qtmp_right_arr, flux[0].array(), 0);
+          hlld(nbx1, qtmp_left_arr, qtmp_right_arr, flxx_arr, 0, qx_gdnv);
 
           // for y direction
           const Box& nby1 = amrex::grow(nby, IntVect(1, 0, 1));
@@ -554,7 +568,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
                     Ey_arr, Ex_arr, Ez_arr,
                     1, 0, 2, dt);
 
-          hlld(nby1, qtmp_left_arr, qtmp_right_arr, flux[1].array(), 1);
+          hlld(nby1, qtmp_left_arr, qtmp_right_arr, flxy_arr, 1, qy_gdnv);
 
           // for z direction
           const Box& nbz1 = amrex::grow(nbz, IntVect(1, 1, 0));
@@ -566,7 +580,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
                     Ez_arr, Ex_arr, Ey_arr,
                     2, 0, 1, dt);
 
-          hlld(nbz1, qtmp_left_arr, qtmp_right_arr, flux[2].array(), 2);
+          hlld(nbz1, qtmp_left_arr, qtmp_right_arr, flxz_arr, 2, qz_gdnv);
 
 
           // MM CTU Step 10
@@ -635,13 +649,14 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
 
           // Conservative update
 
-          consup_mhd(bx, dt, update_arr, flxx_arr, flxy_arr, flxz_arr);
+          consup_mhd(bx, dt, update_arr, flxx_arr, flxy_arr, flxz_arr,
+                     qx_gdnv, qy_gdnv, qz_gdnv);
 
           // magnetic update
 
           Real dtdx = dt / dx[0];
 
-          amrex::ParallelFor(nbx,
+          amrex::ParallelFor(mfi.nodaltilebox(0),
           [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
           {
             Bxo_arr(i,j,k) = Bx_arr(i,j,k) + dtdx *
@@ -654,7 +669,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           dtdx = 0.0_rt;
 #endif
 
-          amrex::ParallelFor(nby,
+          amrex::ParallelFor(mfi.nodaltilebox(1),
           [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
           {
             Byo_arr(i,j,k) = By_arr(i,j,k) + dtdx *
@@ -667,7 +682,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           dtdx = 0.0_rt;
 #endif
 
-          amrex::ParallelFor(nbz,
+          amrex::ParallelFor(mfi.nodaltilebox(2),
           [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
           {
             Bzo_arr(i,j,k) = Bz_arr(i,j,k) + dtdx *
@@ -691,10 +706,12 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
           for (int idir = 0; idir < AMREX_SPACEDIM; idir++) {
 
             Array4<Real> const flux_fab = (flux[idir]).array();
+            scale_flux(mfi.nodaltilebox(idir), flux_fab, area[idir].const_array(mfi), dt);
+
             Array4<Real> fluxes_fab = (*fluxes[idir]).array(mfi);
             const int numcomp = NUM_STATE;
 
-            if (time_integration_method == SimplifiedSpectralDeferredCorrections) {
+            if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
 
               AMREX_HOST_DEVICE_FOR_4D(mfi.nodaltilebox(idir), numcomp, i, j, k, n,
               {
@@ -743,7 +760,7 @@ Castro::construct_ctu_mhd_source(Real time, Real dt)
     // Perform reflux (for non-subcycling advances).
 
     if (parent->subcyclingMode() == "None") {
-        if (do_reflux == 1) {
+        if (castro::do_reflux() == 1) {
             FluxRegCrseInit();
             FluxRegFineAdd();
         }

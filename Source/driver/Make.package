@@ -19,6 +19,7 @@ CEXE_headers += castro_limits.H
 CEXE_headers += Castro_io.H
 CEXE_headers += state_indices.H
 CEXE_headers += runtime_parameters.H
+CEXE_headers += parameter_update.H
 CEXE_sources += sum_utils.cpp
 CEXE_sources += sum_integrated_quantities.cpp
 
@@ -30,7 +31,7 @@ CEXE_sources += Castro_generic_fill.cpp
 
 CEXE_headers += Castro_util.H
 CEXE_headers += global.H
-CEXE_headers += math.H
+CEXE_headers += Castro_math.H
 
 NEED_MGUTIL =
 
@@ -47,4 +48,5 @@ ifdef NEED_MGUTIL
   CEXE_headers += MGutils.H
 endif
 
+CEXE_headers += timestep.H
 CEXE_sources += timestep.cpp

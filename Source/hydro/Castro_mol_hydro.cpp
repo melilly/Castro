@@ -33,7 +33,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 
   const Real strt_time = ParallelDescriptor::second();
 
-  if (verbose && ParallelDescriptor::IOProcessor()) {
+  if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
     std::cout << "... construct advection term, SDC iteration: " << sdc_iteration << "; current node: " << current_sdc_node << std::endl;
   }
 
@@ -54,6 +54,46 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 #ifdef HYBRID_MOMENTUM
   GeometryData geomdata = geom.data();
 #endif
+
+  // Match the flux integral to the final SDC correction:
+  // dt * sum_j w_j F_old[j] + sum_m dt_m (F_new[m] - F_old[m]).
+  // Accumulate the old terms on the penultimate sweep and the new terms
+  // on the final sweep, so we do not need to retain fluxes at every node.
+  //
+  // stage_weight is the dimensionless coefficient of this node's flux
+  // evaluation in that integral.  It depends on both the node and sweep;
+  // it is not simply the quadrature weight w_j.  The flux stored below
+  // already includes dt and face area, so no further time factor is needed.
+  // A zero weight means this evaluation does not contribute to the saved
+  // integral.  The same coefficient applies to the dt-scaled radial pressure.
+  Real stage_weight = 0.0_rt;
+  if (castro::time_integration_method() == SpectralDeferredCorrections) {
+      const int last_iteration = castro::sdc_order() + castro::sdc_extra() - 1;
+      const int m = current_sdc_node;
+
+      // dt_sdc contains node times normalized to the full timestep.
+      // interval_weight = dt_m / dt is the fraction of the step from
+      // node m to m+1.  It weights the explicit flux correction at m,
+      // not the quadrature integral.  The endpoint has no following
+      // interval, so its correction weight is zero.
+      const Real interval_weight = m < SDC_NODES - 1 ?
+          dt_sdc[m+1] - dt_sdc[m] : 0.0_rt;
+
+      if (m == 0) {
+          // Node zero is evaluated only once and its correction cancels.
+          // With just one sweep, all old-node RHS values are initialized
+          // from node zero, leaving the explicit subinterval weights.
+          stage_weight = last_iteration == 0 ?
+              interval_weight : node_weights[0];
+      } else if (sdc_iteration == last_iteration - 1) {
+          // F_old[m] contributes to the quadrature and is subtracted
+          // in the explicit correction: (w_m - dt_m/dt) * dt * F_old[m].
+          stage_weight = node_weights[m] - interval_weight;
+      } else if (sdc_iteration == last_iteration) {
+          // F_new[m] supplies the remaining correction: dt_m * F_new[m].
+          stage_weight = interval_weight;
+      }
+  }
 
 #ifdef _OPENMP
 #pragma omp parallel
@@ -90,7 +130,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
     MultiFab& old_source = get_old_data(Source_Type);
 
     // The fourth order stuff cannot do tiling because of the Laplacian corrections
-    for (MFIter mfi(S_new, (sdc_order == 4) ? no_tile_size : hydro_tile_size); mfi.isValid(); ++mfi)
+    for (MFIter mfi(S_new, (castro::sdc_order() == 4) ? no_tile_size : hydro_tile_size); mfi.isValid(); ++mfi)
       {
         const Box& bx  = mfi.tilebox();
 
@@ -105,25 +145,19 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
         // the output of this will be stored in the correct stage MF
         auto source_out_arr = A_update.array(mfi);
 
-        Real stage_weight = 1.0;
-
-        if (time_integration_method == SpectralDeferredCorrections) {
-          stage_weight = node_weights[current_sdc_node];
-        }
-
         // get the flattening coefficient
         flatn.resize(obx, 1);
 
         Array4<Real const> const q_arr = q.array(mfi);
         Array4<Real> const flatn_arr = flatn.array();
 
-        if (first_order_hydro == 1) {
+        if (castro::first_order_hydro() == 1) {
             amrex::ParallelFor(obx,
             [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
             {
                 flatn_arr(i,j,k) = 0.0;
             });
-        } else if (use_flattening == 1) {
+        } else if (castro::use_flattening() == 1) {
             amrex::ParallelFor(obx,
             [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
             {
@@ -147,11 +181,10 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
         // for well-balancing and shock detection, we need to
         // primitive variable source terms
 
-        const Box& qbx = amrex::grow(bx, NUM_GROW_SRC);
         src_q.resize(srcbx, NQSRC);
         Array4<Real> const src_q_arr = src_q.array();
 
-        if (sdc_order == 2) {
+        if (castro::sdc_order() == 2) {
 
             amrex::ParallelFor(srcbx,
             [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
@@ -169,7 +202,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
         // Used for the hybrid Riemann solver
 
 
-        if (hybrid_riemann == 1 || compute_shock) {
+        if (castro::hybrid_riemann() == 1 || compute_shock) {
             shock(obx, q_arr, source_in_arr, shk_arr);
         }
         else {
@@ -210,7 +243,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
         auto avis_arr = avis.array();
 
 #ifndef AMREX_USE_GPU
-        if (sdc_order == 4) {
+        if (castro::sdc_order() == 4) {
 
           // -----------------------------------------------------------------
           // fourth order method
@@ -276,8 +309,8 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
                                 shk_arr,
                                 idir, true);
 
-            if (do_hydro == 0) {
-                amrex::ParallelFor(nbx, NUM_STATE,
+            if (castro::do_hydro() == 0) {
+                amrex::ParallelFor(ibx[idir], NUM_STATE,
                 [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
                 {
                     f_avg_arr(i,j,k,n) = 0.0;
@@ -289,7 +322,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
             // add diffusive flux to F(<q>) if needed
             // Note: this can act even if do_hydro = 0
             // operate on ibx[idir]
-            if (diffuse_temp == 1) {
+            if (castro::diffuse_temp() == 1) {
               bool is_avg = true;
               fourth_add_diffusive_flux(ibx[idir],
                                         q_arr, QTEMP,
@@ -345,7 +378,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 
             compute_flux_from_q(nbx, q_fc_arr, f_arr, idir);
 
-            if (do_hydro == 0) {
+            if (castro::do_hydro() == 0) {
 
               amrex::ParallelFor(nbx, NUM_STATE,
               [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
@@ -357,7 +390,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 
 
 #ifdef DIFFUSION
-            if (diffuse_temp == 1) {
+            if (castro::diffuse_temp() == 1) {
               // add the diffusive flux to F(q_fc) if needed
               bool is_avg = false;
               fourth_add_diffusive_flux(nbx,
@@ -385,7 +418,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 #endif
 
             // add artificial viscosity
-            if (do_hydro == 1) {
+            if (castro::do_hydro() == 1) {
 
               // avisc_coefficient is the coefficient we use.  The
               // McCorquodale & Colella paper suggest alpha = 0.3, but
@@ -394,7 +427,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
               // that value, to allow for adjustments
               const Real alpha = 0.3;
 
-              Real avisc_coeff = alpha * (difmag / 0.1);
+              Real avisc_coeff = alpha * (castro::difmag() / 0.1);
 
               auto q_bar_arr = q_bar.array(mfi);
               auto qaux_bar_arr = qaux_bar.array(mfi);
@@ -403,36 +436,33 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
                            q_bar_arr, qaux_bar_arr,
                            avis_arr, idir);
 
-              Array4<Real const> const avis_arr = avis.array();
-
               amrex::ParallelFor(nbx, NUM_STATE,
               [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
               {
-                  if (n == UTEMP) {
-                    flux_arr(i,j,k,n) = 0.0;
+                  if (n == UTEMP) {  // NOLINT(bugprone-branch-clone)
+                      flux_arr(i,j,k,n) = 0.0;
 #ifdef SHOCK_VAR
                   } else if (n == USHK) {
-                    flux_arr(i,j,k,n) = 0.0;
+                      flux_arr(i,j,k,n) = 0.0;
 #endif
 #ifdef NSE_NET
-          } else if (n == UMUP || n == UMUN) {
-            flux_arr(i,j,k,n) = 0.0;
+                  } else if (n == UMUP || n == UMUN) {
+                      flux_arr(i,j,k,n) = 0.0;
 #endif
                   } else {
+                      if (idir == 0) {
+                          flux_arr(i,j,k,n) += avisc_coeff * avis_arr(i,j,k,0) *
+                              (uin_arr(i,j,k,n) - uin_arr(i-1,j,k,n));
 
-                    if (idir == 0) {
-                      flux_arr(i,j,k,n) = flux_arr(i,j,k,n) +
-                        avisc_coeff * avis_arr(i,j,k,0) * (uin_arr(i,j,k,n) - uin_arr(i-1,j,k,n));
+                      } else if (idir == 1) {
+                          flux_arr(i,j,k,n) += avisc_coeff * avis_arr(i,j,k,0) *
+                              (uin_arr(i,j,k,n) - uin_arr(i,j-1,k,n));
 
-                    } else if (idir == 1) {
-                      flux_arr(i,j,k,n) = flux_arr(i,j,k,n) +
-                        avisc_coeff * avis_arr(i,j,k,0) * (uin_arr(i,j,k,n) - uin_arr(i,j-1,k,n));
+                      } else {
+                          flux_arr(i,j,k,n) += avisc_coeff * avis_arr(i,j,k,0) *
+                              (uin_arr(i,j,k,n) - uin_arr(i,j,k-1,n));
 
-                    } else {
-                      flux_arr(i,j,k,n) = flux_arr(i,j,k,n) +
-                        avisc_coeff * avis_arr(i,j,k,0) * (uin_arr(i,j,k,n) - uin_arr(i,j,k-1,n));
-
-                    }
+                      }
                   }
 
                 });
@@ -457,7 +487,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
           div.resize(obx, 1);
           auto div_arr = div.array();
 
-          if (do_hydro) {
+          if (castro::do_hydro()) {
             divu(obx, q_arr, div_arr);
           }
 
@@ -473,9 +503,9 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 
           for (int idir = 0; idir < AMREX_SPACEDIM; ++idir) {
 
-            if (do_hydro) {
+            if (castro::do_hydro()) {
 
-              if (ppm_type == 0) {
+              if (castro::ppm_type() == 0) {
 
                 dq.resize(obx, NQ);
                 auto dq_arr = dq.array();
@@ -493,7 +523,7 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
               }
 
               // ppm_temp_fix = 1
-              if (ppm_temp_fix == 1) {
+              if (castro::ppm_temp_fix() == 1) {
                   edge_state_temp_to_pres(obx, qm.array(), qp.array());
               }
 
@@ -509,19 +539,17 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
                  qaux_arr, shk_arr,
                  idir, false);
 
-              // set UTEMP and USHK fluxes to zero
-              Array4<Real const> const uin_arr = Sborder.array(mfi);
-
+              // set UTEMP, USHK, and chemical potential fluxes to zero
               amrex::ParallelFor(nbx,
               [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
               {
-                flux_arr(i,j,k,UTEMP) = 0.e0;
+                  flux_arr(i,j,k,UTEMP) = 0.e0;
 #ifdef SHOCK_VAR
-                flux_arr(i,j,k,USHK) = 0.e0;
+                  flux_arr(i,j,k,USHK) = 0.e0;
 #endif
 #ifdef NSE_NET
-                flux_arr(i,j,k,UMUP) = 0.e0;
-                flux_arr(i,j,k,UMUN) = 0.e0;
+                  flux_arr(i,j,k,UMUP) = 0.e0;
+                  flux_arr(i,j,k,UMUN) = 0.e0;
 #endif
               });
 
@@ -529,39 +557,42 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
               apply_av(nbx, idir, div_arr, uin_arr, flux_arr);
 
             } else {
-              // we are not doing hydro, so simply zero out the fluxes
-              const Box& nbx = amrex::surroundingNodes(bx, idir);
-              const Box& gbx = amrex::grow(nbx, 1);
+                // we are not doing hydro, so simply zero out the fluxes
+                const Box& nbx = amrex::surroundingNodes(bx, idir);
+                const Box& gbx = amrex::grow(nbx, 1);
 
-              Array4<Real> const flux_arr = (flux[idir]).array();
-              Array4<Real> const qe_arr = (qe[idir]).array();
-              const int nstate = NUM_STATE;
+                Array4<Real> const flux_arr = (flux[idir]).array();
+                Array4<Real> const qe_arr = (qe[idir]).array();
 
-              AMREX_HOST_DEVICE_FOR_4D(gbx, nstate, i, j, k, n,
-                                       {
-                                         flux_arr(i,j,k,n) = 0.e0;
-                                       });
+                amrex::ParallelFor(nbx, NUM_STATE,
+                [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+                {
+                    flux_arr(i,j,k,n) = 0.e0;
+                });
 
-              const int ncomp = NGDNV;
+                amrex::ParallelFor(gbx, NGDNV,
+                [=] AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
+                {
 
-              AMREX_HOST_DEVICE_FOR_4D(gbx, ncomp, i, j, k, n,
-                                       {
-                                         qe_arr(i,j,k,n) = 0.e0;
-                                       });
+                    qe_arr(i,j,k,n) = 0.e0;
+                });
+
             } // end do_hydro
 
 #ifdef DIFFUSION
-            // add a diffusive flux
-            cond.resize(obx, 1);
-            auto cond_arr = cond.array();
+            // Thermal diffusion can run independently of hydrodynamics.
+            if (castro::diffuse_temp()) {
+                cond.resize(obx, 1);
+                auto cond_arr = cond.array();
 
-            fill_temp_cond(obx, Sborder.array(mfi), cond_arr);
+                fill_temp_cond(obx, Sborder.array(mfi), cond_arr);
 
-            const Box& nbx = amrex::surroundingNodes(bx, idir);
+                const Box& nbx = amrex::surroundingNodes(bx, idir);
 
-            mol_diffusive_flux(nbx, idir,
-                               uin_arr, cond_arr,
-                               flux[idir].array());
+                mol_diffusive_flux(nbx, idir,
+                                   uin_arr, cond_arr,
+                                   flux[idir].array());
+            }
 #endif
 
           } // end idir loop
@@ -570,29 +601,28 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
         } // end of 4th vs 2nd order MOL update
 #endif
 
-        if (do_hydro) {
+        if (castro::do_hydro()) {
 
-          for (int idir = 0; idir < AMREX_SPACEDIM; ++idir) {
+            for (int idir = 0; idir < AMREX_SPACEDIM; ++idir) {
 
-            const Box& nbx = amrex::surroundingNodes(bx, idir);
+                const Box& nbx = amrex::surroundingNodes(bx, idir);
 
-            Array4<Real> const flux_arr = (flux[idir]).array();
+                Array4<Real> const flux_arr = (flux[idir]).array();
 
-            // apply the density flux limiter
-            if (limit_fluxes_on_small_dens == 1) {
-                limit_hydro_fluxes_on_small_dens
-                  (nbx, idir,
-                   Sborder.array(mfi),
-                   volume.array(mfi),
-                   flux[idir].array(),
-                   area[idir].array(mfi),
-                   dt);
+                // apply the density flux limiter
+                if (castro::limit_fluxes_on_small_dens() == 1) {
+                    limit_hydro_fluxes_on_small_dens(nbx, idir,
+                                                     Sborder.array(mfi),
+                                                     volume.array(mfi),
+                                                     flux[idir].array(),
+                                                     area[idir].array(mfi),
+                                                     dt);
+                }
+
+                // ensure that the species fluxes are normalized
+                normalize_species_fluxes(nbx, flux_arr);
+
             }
-
-            // ensure that the species fluxes are normalized
-            normalize_species_fluxes(nbx, flux_arr);
-
-          }
 
         }
 
@@ -620,13 +650,17 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 #endif
 #if AMREX_SPACEDIM <= 2
                    qe[0].array(),
+#if AMREX_SPACEDIM == 2
                    qe[1].array(),
+#endif
 #endif
                    volume.array(mfi));
 
 
 #ifdef HYBRID_MOMENTUM
         auto dx_arr = geom.CellSizeArray();
+        auto const qx_arr = qe[0].const_array();
+        auto const qy_arr = qe[1].const_array();
 
         amrex::ParallelFor(bx,
         [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
@@ -671,26 +705,22 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
           // get the scaled radial pressure -- we need to treat this specially
 
           if (idir == 0 && !mom_flux_has_p(0, 0, coord)) {
-            Array4<Real> const qex_arr = qe[idir].array();
+              Array4<Real> const qex_arr = qe[idir].array();
 
-            amrex::ParallelFor(nbx,
-            [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-            {
-                pradial_fab(i,j,k) = qex_arr(i,j,k,GDPRES) * dt;
-            });
-#endif
+              amrex::ParallelFor(nbx,
+              [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept
+              {
+                  pradial_fab(i,j,k) = qex_arr(i,j,k,GDPRES) * dt;
+              });
           }
+#endif
         }
 
 
-        // Store the fluxes from this advance -- we weight them by the
-        // integrator weight for this stage
-
-        // For SDC, we store node 0 the only time we enter here (the
-        // first iteration) and we store the other nodes only on the
-        // last iteration.
-        if (time_integration_method == SpectralDeferredCorrections &&
-             (current_sdc_node == 0 || sdc_iteration == sdc_order+sdc_extra-1)) {
+        // Fluxes already include dt and face area.  The endpoint flux
+        // contributes on the penultimate sweep, since the final sweep
+        // does not evaluate the last node.
+        if (stage_weight != 0.0_rt) {
 
           for (int idir = 0; idir < AMREX_SPACEDIM; ++idir) {
 
@@ -727,11 +757,11 @@ Castro::construct_mol_hydro_source(Real time, Real dt, MultiFab& A_update)
 
   BL_PROFILE_VAR_STOP(CA_UMDRV);
 
-  if (print_update_diagnostics) {
+  if (castro::print_update_diagnostics()) {
       evaluate_and_print_source_change(A_update, dt, "hydro source");
     }
 
-    if (verbose > 0)
+    if (castro::verbose() > 0)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;

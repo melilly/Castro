@@ -10,10 +10,10 @@ COMP       = gnu
 USE_MPI    = TRUE
 
 USE_GRAV   = TRUE
-USE_REACT  = FALSE
+USE_REACT  = TRUE
 
-USE_ROTATION  = FALSE
-USE_DIFFUSION = FALSE
+USE_ROTATION  = TRUE
+USE_DIFFUSION = TRUE
 
 # define the location of the CASTRO top directory
 CASTRO_HOME  ?= ../../..
@@ -26,9 +26,9 @@ NUM_MODELS := 2
 EOS_DIR     := helmholtz
 
 # This sets the network directory in $(MICROPHYSICS_HOME)/networks
-NETWORK_DIR := he-burn/he-burn-18a
+NETWORK_DIR := he-burn/he-burn-19am
 
-INTEGRATOR_DIR := VODE
+INTEGRATOR_DIR := RKC
 
 CONDUCTIVITY_DIR := stellar
 

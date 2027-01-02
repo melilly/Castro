@@ -1,6 +1,8 @@
 #ifndef INITIAL_MODEL_H
 #define INITIAL_MODEL_H
 
+#include <AMReX_REAL.H>
+
 //  Create a 1-d hydrostatic, atmosphere with an isothermal region
 //  (T_star) representing the NS, a hyperbolic tangent rise to a
 //  peak temperature (T_hi) representing the base of an accreted
@@ -95,7 +97,7 @@ Real evaluate_tanh(const Real z) {
 AMREX_INLINE
 void
 generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
-                       const model_t model_params, const int model_num)
+                       const model_t& model_params, const int model_num)
 {
 
 
@@ -114,7 +116,7 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
 
     // create the grid -- cell centers
 
-    Real dx = (xmax - xmin) / npts_model;
+    Real dx = (xmax - xmin) / static_cast<amrex::Real>(npts_model);
 
     for (int i = 0; i < npts_model; i++) {
         model::profile(model_num).r(i) =
@@ -274,12 +276,12 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
 
        // start off the Newton loop by saying that the zone has not converged
 
-       bool converged_hse = false;
-
        Real pres_zone;
        Real entropy;
 
        if (!fluff) {
+
+           bool converged_hse = false;
 
            Real p_want;
            Real drho;
@@ -300,7 +302,7 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
                // HSE differencing
 
                p_want = model::profile(model_num).state(i-1, model::ipres) +
-                   dx * 0.5_rt * (dens_zone + model::profile(model_num).state(i-1, model::idens)) * gravity::const_grav;
+                   dx * 0.5_rt * (dens_zone + model::profile(model_num).state(i-1, model::idens)) * gravity::const_grav();
 
                if (isentropic) {
 
@@ -335,10 +337,10 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
                    Real A = p_want - pres_zone;
                    Real B = entropy_base - entropy;
 
-                   dtemp = ((dsd / (dpd - 0.5_rt * dx * gravity::const_grav)) * A - B) /
-                       (dsd * dpt / (dpd - 0.5_rt * dx * gravity::const_grav) - dst);
+                   dtemp = ((dsd / (dpd - 0.5_rt * dx * gravity::const_grav())) * A - B) /
+                       (dsd * dpt / (dpd - 0.5_rt * dx * gravity::const_grav()) - dst);
 
-                   drho = (A - dpt * dtemp) / (dpd - 0.5_rt * dx * gravity::const_grav);
+                   drho = (A - dpt * dtemp) / (dpd - 0.5_rt * dx * gravity::const_grav());
 
                    dens_zone = amrex::max(0.9_rt * dens_zone,
                                           amrex::min(dens_zone + drho, 1.1_rt * dens_zone));
@@ -387,7 +389,7 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
 
                    Real dpd = eos_state.dpdr;
 
-                   drho = (p_want - pres_zone) / (dpd - 0.5_rt * dx * gravity::const_grav);
+                   drho = (p_want - pres_zone) / (dpd - 0.5_rt * dx * gravity::const_grav());
 
                    dens_zone = amrex::max(0.9_rt * dens_zone,
                                           amrex::min(dens_zone + drho, 1.1_rt * dens_zone));
@@ -498,7 +500,7 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
             // HSE differencing
 
             p_want = model::profile(model_num).state(i+1, model::ipres) -
-                dx * 0.5_rt * (dens_zone + model::profile(model_num).state(i+1, model::idens)) * gravity::const_grav;
+                dx * 0.5_rt * (dens_zone + model::profile(model_num).state(i+1, model::idens)) * gravity::const_grav();
 
             // we will take the temperature already defined in gen_model_state
             // so we only need to zero:
@@ -519,7 +521,7 @@ generate_initial_model(const int npts_model, const Real xmin, const Real xmax,
 
             Real A = p_want - pres_zone;
 
-            drho = A / (dpd + 0.5_rt * dx * gravity::const_grav);
+            drho = A / (dpd + 0.5_rt * dx * gravity::const_grav());
 
             dens_zone = amrex::max(0.9_rt * dens_zone,
                                    amrex::min(dens_zone + drho, 1.1_rt * dens_zone));

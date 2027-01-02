@@ -64,7 +64,7 @@ Castro::do_advance_ctu (Real time, Real dt)  // NOLINT(readability-convert-membe
         // interface state; an explicit source will be traced there as
         // needed.
 
-        status = getLevel(lev).do_old_sources(prev_time, dt);
+        status = getLevel(lev).do_sources(prev_time, dt);
 
         if (status.success == false) {
             return status;
@@ -95,7 +95,7 @@ Castro::do_advance_ctu (Real time, Real dt)  // NOLINT(readability-convert-membe
     // We can perform the reflux immediately if there's no subcycling
     // above this level.
 
-    if (do_reflux && level < max_level_to_advance) {
+    if (castro::do_reflux() && level < max_level_to_advance) {
         reflux(level, max_level_to_advance, false);
     }
 
@@ -111,7 +111,11 @@ Castro::do_advance_ctu (Real time, Real dt)  // NOLINT(readability-convert-membe
 
         // Construct and apply new-time source terms.
 
-        status = getLevel(lev).do_new_sources(cur_time, dt);
+        status = getLevel(lev).do_sources(cur_time, dt, false, false);
+        if (!status.success) {
+            return status;
+        }
+        status = getLevel(lev).do_source_corrector(cur_time, dt);
 
         if (status.success == false) {
             return status;
@@ -122,6 +126,13 @@ Castro::do_advance_ctu (Real time, Real dt)  // NOLINT(readability-convert-membe
         status = getLevel(lev).post_advance_operators(cur_time, dt);
 
         if (status.success == false) {
+            return status;
+        }
+
+        // Store full sources of the completed state, including split burning,
+        // for interpolation by finer levels and the next lagged prediction.
+        status = getLevel(lev).do_sources(cur_time, dt, false, false);
+        if (!status.success) {
             return status;
         }
 
@@ -167,11 +178,11 @@ Castro::retry_advance_ctu(Real dt, const advance_status& status)
             if (status.suggested_dt > 0.0_rt && status.suggested_dt < dt) {
                 getLevel(lev).dt_subcycle = status.suggested_dt;
             } else {
-                getLevel(lev).dt_subcycle = std::min(dt, getLevel(lev).dt_subcycle) * retry_subcycle_factor;
+                getLevel(lev).dt_subcycle = std::min(dt, getLevel(lev).dt_subcycle) * castro::retry_subcycle_factor();
             }
         }
 
-        if (verbose && ParallelDescriptor::IOProcessor()) {
+        if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
             std::cout << std::endl;
             std::cout << Font::Bold << FGColor::Red;
             std::cout << "  Timestep " << dt << " rejected at level " << level << "." << std::endl;
@@ -213,7 +224,7 @@ Castro::retry_advance_ctu(Real dt, const advance_status& status)
 #endif
 
 #ifdef REACTIONS
-            if (castro::store_burn_weights) {
+            if (castro::store_burn_weights()) {
                 getLevel(lev).burn_weights.setVal(0.0);
             }
 #endif
@@ -224,14 +235,14 @@ Castro::retry_advance_ctu(Real dt, const advance_status& status)
             // advance failed and we don't know if we can trust it.
             // So we zero out both source term correctors.
 
-            if (time_integration_method == SimplifiedSpectralDeferredCorrections) {
-                getLevel(lev).source_corrector.setVal(0.0, getLevel(lev).source_corrector.nGrow());
+            if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
+                if (castro::source_term_predictor()) {
+                    getLevel(lev).source_predictor.setVal(0.0, getLevel(lev).source_predictor.nGrow());
+                }
 
-#ifdef SIMPLIFIED_SDC
 #ifdef REACTIONS
                 MultiFab& SDC_react_new = getLevel(lev).get_new_data(Simplified_SDC_React_Type);
                 SDC_react_new.setVal(0.0, SDC_react_new.nGrow());
-#endif
 #endif
             }
 
@@ -297,20 +308,20 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
         // from the timestep being slightly larger than our recommended
         // safe dt in the subcycling.
 
-        AMREX_ASSERT(dt_cutoff > eps);
+        AMREX_ASSERT(castro::dt_cutoff() > eps);
 
-        if (subcycle_time + dt_subcycle > (1.0 - dt_cutoff) * (time + dt)) {
+        if (subcycle_time + dt_subcycle > (1.0 - castro::dt_cutoff()) * (time + dt)) {
           dt_subcycle = (time + dt) - subcycle_time;
         }
 
         // Determine whether we're below the cutoff timestep.
 
-        if (dt_subcycle <= dt_cutoff * time) {
+        if (dt_subcycle <= castro::dt_cutoff() * time) {
             if (ParallelDescriptor::IOProcessor()) {
                 std::cout << std::endl;
                 std::cout << "  The subcycle mechanism requested subcycled timesteps of maximum length dt = " << dt_subcycle << "," << std::endl
                           << "  but this timestep is shorter than the user-defined minimum, " << std::endl
-                          << "  castro.dt_cutoff, multiplied by the current time (" << dt_cutoff * time << "). Aborting." << std::endl;
+                          << "  castro.dt_cutoff, multiplied by the current time (" << castro::dt_cutoff() * time << "). Aborting." << std::endl;
             }
             amrex::Abort("Error: subcycled timesteps too short.");
         }
@@ -319,18 +330,18 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
 
         int num_subcycles_remaining = int(round(((time + dt) - subcycle_time) / dt_subcycle));
 
-        if (num_subcycles_remaining > max_subcycles) {
+        if (num_subcycles_remaining > castro::max_subcycles()) {
             amrex::Print() << std::endl
                            << "  The subcycle mechanism requested " << num_subcycles_remaining
                            << " subcycled timesteps, which is larger than the maximum of "
-                           << max_subcycles << "." << std::endl
+                           << castro::max_subcycles() << "." << std::endl
                            << "  If you would like to override this, increase the parameter castro.max_subcycles." << std::endl;
             amrex::Abort("Error: too many subcycles.");
         }
 
         // If we get to this point, we survived the sanity checks. Print out the current subcycle iteration.
 
-        if (verbose && ParallelDescriptor::IOProcessor()) {
+        if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
             std::cout << std::endl;
             std::cout << Font::Bold << FGColor::Green
                       << "  Beginning subcycle " << sub_iteration + 1
@@ -347,10 +358,15 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
         if (do_swap) {
 
             for (int lev = level; lev <= max_level_to_advance; ++lev) {
+                if (!getLevel(lev).in_retry) {
+                    getLevel(lev).create_source_predictor(dt_subcycle);
+                }
+            }
+            for (int lev = level; lev <= max_level_to_advance; ++lev) {
                 getLevel(lev).swap_state_time_levels(0.0);
 
 #ifdef GRAVITY
-                if (do_grav) {
+                if (castro::do_grav()) {
                     getLevel(lev).gravity->swapTimeLevels(lev);
                 }
 #endif
@@ -376,27 +392,27 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
 
         // Save the number of SDC iterations in case we are about to modify it.
 
-        int sdc_iters_old = sdc_iters;
+        int sdc_iters_old = castro::sdc_iters();
 
-        if (time_integration_method == SimplifiedSpectralDeferredCorrections) {
+        if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
             // If we're in a retry we want to add one more iteration. This is
             // because we will have zeroed out the lagged corrector from the
             // last iteration/timestep and so having another iteration will
             // approximately compensate for that.
 
             if (in_retry) {
-                sdc_iters += 1;
+                castro::set_sdc_iters(castro::sdc_iters() + 1);
                 amrex::Print() << "Adding an SDC iteration due to the retry." << std::endl << std::endl;
             }
 
-            num_sub_iters = sdc_iters;
+            num_sub_iters = castro::sdc_iters();
         }
 
         advance_status status {};
 
         for (int n = 0; n < num_sub_iters; ++n) {
 
-            if (time_integration_method == SimplifiedSpectralDeferredCorrections) {
+            if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
                 for (int lev = level; lev <= max_level_to_advance; ++lev) {
                     getLevel(lev).sdc_iteration = n;
                 }
@@ -408,12 +424,12 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
 
             status = do_advance_ctu(subcycle_time, dt_subcycle);
 
-            if (in_retry) {
-                in_retry = false;
+            for (int lev = level; lev <= max_level_to_advance; ++lev) {
+                getLevel(lev).in_retry = false;
             }
 
             if (!status.success) {
-                if (use_retry) {
+                if (castro::use_retry()) {
                     amrex::Print() << "Advance was unsuccessful with reason: " << status.reason << "; proceeding to a retry." << std::endl << std::endl;
                 } else {
                     amrex::Abort("Advance was unsuccessful.");
@@ -421,23 +437,23 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
                 break;
             }
 
-            if (time_integration_method == SimplifiedSpectralDeferredCorrections) {
+            if (castro::time_integration_method() == SimplifiedSpectralDeferredCorrections) {
                 amrex::Print() << "Ending SDC iteration " << n + 1 << " of " << num_sub_iters << "." << std::endl << std::endl;
             }
 
         }
 
-        if (verbose && ParallelDescriptor::IOProcessor()) {
+        if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
             std::cout << Font::Bold << FGColor::Green << "  Subcycle completed" << ResetDisplay << std::endl << std::endl;
         }
 
         // Set sdc_iters to its original value, in case we modified it above.
 
-        sdc_iters = sdc_iters_old;
+        castro::set_sdc_iters(sdc_iters_old);
 
         // If we're allowing for retries, check for that here.
 
-        if (use_retry) {
+        if (castro::use_retry()) {
 
             // If we hit a retry, signal that we want to try again.
             // The retry function will handle resetting the state,
@@ -445,12 +461,16 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
 
             if (retry_advance_ctu(dt_subcycle, status)) {
                 do_swap = false;
-                in_retry = true;
+                for (int lev = level; lev <= max_level_to_advance; ++lev) {
+                    getLevel(lev).in_retry = true;
+                }
 
                 continue;
             }
             else {
-                in_retry = false;
+                for (int lev = level; lev <= max_level_to_advance; ++lev) {
+                    getLevel(lev).in_retry = false;
+                }
             }
 
         }
@@ -458,7 +478,7 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
         subcycle_time += dt_subcycle;
         sub_iteration += 1;
 
-        // Continually record the last timestep we took on this level
+        // Continually record the last timestep we took on each level advanced
         // in case we need it later. We only record it if the subcycle
         // was completed successfully (i.e. we got to this point).
         // Note: this is different from last_dt_subcycle. This variable
@@ -466,11 +486,13 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
         // the other one records the timestep as if it had not been
         // modified by the constraint of matching the final time.
 
-        lastDt = dt_subcycle;
+        for (int lev = level; lev <= max_level_to_advance; ++lev) {
+            getLevel(lev).lastDt = dt_subcycle;
+        }
 
     }
 
-    if (verbose) {
+    if (castro::verbose()) {
         amrex::Print() << "  Subcycling complete" << std::endl << std::endl;
     }
 
@@ -501,7 +523,7 @@ Castro::subcycle_advance_ctu(const Real time, const Real dt, int amr_iteration, 
         // If we took more than one step and are going to do a reflux,
         // keep the data past the end of the step.
 
-        if (do_reflux && update_sources_after_reflux) {
+        if (castro::do_reflux() && castro::update_sources_after_reflux()) {
 
             // Note that since we only want to do this if there's actually a
             // reflux immediately following this, skip this if we're on the

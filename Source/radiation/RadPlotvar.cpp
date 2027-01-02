@@ -143,10 +143,10 @@ void Radiation::save_flux_in_plotvar(int level, const MultiFab& Snew,
                                      const Real lab_factor)
 {
     int icomp_flux = -1;
-    if (radiation::plot_com_flux) {
+    if (radiation::plot_com_flux()) {
         icomp_flux = icomp_com_Fr;
     }
-    else if (radiation::plot_lab_flux) {
+    else if (radiation::plot_lab_flux()) {
         icomp_flux = icomp_lab_Fr;
     }
 
@@ -189,7 +189,7 @@ void Radiation::save_flux_in_plotvar(int level, const MultiFab& Snew,
 
 #if AMREX_SPACEDIM == 1
                 Real lamcc = 0.5_rt * (lamx(i,j,k,ilam) + lamx(i+1,j,k,ilam));
-#elif AMREX_SPACEDIM >= 2
+#elif AMREX_SPACEDIM == 2
                 Real lamcc = 0.25_rt * (lamx(i,j,k,ilam) + lamx(i+1,j,k,ilam) +
                                         lamy(i,j,k,ilam) + lamy(i,j+1,k,ilam));
 #else
@@ -258,7 +258,7 @@ void Radiation::save_flux_in_plotvar(int level, const MultiFab& Snew,
                 vdotn += vy * ny;
 #endif
 #if AMREX_SPACEDIM == 3
-                vdotn += vz * vz;
+                vdotn += vz * nz;
 #endif
 
                 vdotpx(g) = 0.5_rt * Er_arr(i,j,k,g) * (f1 * vx + f2 * vdotn * nx);

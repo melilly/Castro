@@ -1,3 +1,4 @@
+#include <fstream>
 #include <iomanip>
 #include <vector>
 #include <algorithm>
@@ -6,13 +7,12 @@
 
 #include <particles_params.H>
 
-#include <particles_declares.H>
 
 using namespace amrex;
 
 #ifdef AMREX_PARTICLES
 
-AmrTracerParticleContainer* Castro::TracerPC =  0;
+std::unique_ptr<AmrTracerParticleContainer> Castro::TracerPC;
 
 namespace {
     std::vector<int>  timestamp_indices;
@@ -24,11 +24,34 @@ void
 Castro::read_particle_params ()
 {
 
-  ParmParse pp("particles");
+    if (!castro::do_tracer_particles() || particles::timestamp_dir().empty()) {
+        return;
+    }
 
-    if (ParallelDescriptor::IOProcessor())
-        if (!amrex::UtilCreateDirectory(particles::timestamp_dir, 0755))
-            amrex::CreateDirectoryFailed(particles::timestamp_dir);
+    if (ParallelDescriptor::IOProcessor()) {
+        if (!amrex::UtilCreateDirectory(particles::timestamp_dir(), 0755)) {
+            amrex::CreateDirectoryFailed(particles::timestamp_dir());
+        }
+
+        const auto filename = particles::timestamp_dir() + "/HEADER";
+        if (!amrex::FileExists(filename)) {
+            std::ofstream header(filename);
+            header << "part-ID\norigin-CPU\n"
+                   AMREX_D_TERM(<< "x\n", << "y\n", << "z\n")
+                   << "time\n"
+                   AMREX_D_TERM(<< "vx\n", << "vy\n", << "vz\n");
+            if (particles::timestamp_density()) {
+                header << "density\n";
+            }
+            if (particles::timestamp_temperature()) {
+                header << "temperature\n";
+            }
+            header.close();
+            if (!header) {
+                amrex::FileOpenFailed(filename);
+            }
+        }
+    }
     //
     // Force other processors to wait till directory is built.
     //
@@ -43,17 +66,17 @@ Castro::init_particles ()
     if (level > 0)
         return;
 
-    if (do_tracer_particles)
+    if (castro::do_tracer_particles())
     {
-        BL_ASSERT(TracerPC == 0);
+        BL_ASSERT(TracerPC == nullptr);
 
-        TracerPC = new AmrTracerParticleContainer(parent);
+        TracerPC = std::make_unique<AmrTracerParticleContainer>(parent);
 
-        TracerPC->SetVerbose(particles::particle_verbose);
+        TracerPC->SetVerbose(particles::particle_verbose());
 
-        if (! particles::particle_init_file.empty())
+        if (! particles::particle_init_file().empty())
         {
-            TracerPC->InitFromAsciiFile(particles::particle_init_file,0);
+            TracerPC->InitFromAsciiFile(particles::particle_init_file(),0);
         }
     }
 }
@@ -85,30 +108,30 @@ Castro::ParticlePostRestart (const std::string& restart_file)
 {
     if (level == 0)
     {
-        if (do_tracer_particles)
+        if (castro::do_tracer_particles())
         {
-            BL_ASSERT(TracerPC == 0);
+            BL_ASSERT(TracerPC == nullptr);
 
-            TracerPC = new AmrTracerParticleContainer(parent);
+            TracerPC = std::make_unique<AmrTracerParticleContainer>(parent);
 
-            TracerPC->SetVerbose(particles::particle_verbose);
+            TracerPC->SetVerbose(particles::particle_verbose());
             //
             // We want to be able to add new particles on a restart.
             // As well as the ability to write the particles out to an ascii file.
             //
-            if (!particles::restart_from_nonparticle_chkfile)
+            if (!particles::restart_from_nonparticle_chkfile())
             {
                 TracerPC->Restart(parent->theRestartFile(), chk_tracer_particle_file);
             }
 
-            if (!particles::particle_restart_file.empty())
+            if (!particles::particle_restart_file().empty())
             {
-                TracerPC->InitFromAsciiFile(particles::particle_restart_file,0);
+                TracerPC->InitFromAsciiFile(particles::particle_restart_file(),0);
             }
 
-            if (!particles::particle_output_file.empty())
+            if (!particles::particle_output_file().empty())
             {
-                TracerPC->WriteAsciiFile(particles::particle_output_file);
+                TracerPC->WriteAsciiFile(particles::particle_output_file());
             }
         }
     }
@@ -201,11 +224,11 @@ Castro::TimestampParticles (int ngrow)
 
         // have to do it here, not in read_particle_params, because Density, ..., are set after
         // read_particle_params is called.
-        if (particles::timestamp_density) {
+        if (particles::timestamp_density()) {
             timestamp_indices.push_back(URHO);
             std::cout << "Density = " << URHO << std::endl;
         }
-        if (particles::timestamp_temperature) {
+        if (particles::timestamp_temperature()) {
             timestamp_indices.push_back(UTEMP);
             std::cout << "Temp = " << UTEMP << std::endl;
         }
@@ -215,9 +238,9 @@ Castro::TimestampParticles (int ngrow)
         }
     }
 
-    if ( TracerPC && !particles::timestamp_dir.empty())
+    if ( TracerPC && !particles::timestamp_dir().empty())
     {
-        std::string basename = particles::timestamp_dir;
+        std::string basename = particles::timestamp_dir();
 
         if (basename[basename.length()-1] != '/') basename += '/';
 
@@ -258,20 +281,23 @@ Castro::advance_particles(int iteration, Real time, Real dt)
         MultiFab Ucc(grids,dmap,AMREX_SPACEDIM,ng); // cell centered velocity
 
         {
-            FillPatchIterator fpi(*this, Ucc, ng, t, State_Type, 0, AMREX_SPACEDIM+1);
-            MultiFab& S = fpi.get_mf();
+            FillPatchIterator fpi(*this, Ucc, ng, t, State_Type, URHO, AMREX_SPACEDIM+1);
+            const MultiFab& S = fpi.get_mf();
 
 #ifdef _OPENMP
-#pragma omp parallel
+#pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-            for (MFIter mfi(Ucc,true); mfi.isValid(); ++mfi)
-            {
+            for (MFIter mfi(Ucc, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
                 const Box& bx = mfi.growntilebox();
-                S[mfi].invert(1.0, bx, 0, 1);
-                for (int dir=0; dir < AMREX_SPACEDIM; ++dir) {
-                    Ucc[mfi].copy(S[mfi], bx, dir+1, bx, dir, 1);
-                    Ucc[mfi].mult(S[mfi], bx, 0, dir);
-                }
+                auto const state_arr = S.const_array(mfi);
+                auto const vel = Ucc.array(mfi);
+
+                amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE (int i, int j, int k) noexcept {
+                    const Real rho_inv = 1.0_rt / state_arr(i,j,k,URHO);
+                    for (int dir = 0; dir < AMREX_SPACEDIM; ++dir) {
+                        vel(i,j,k,dir) = state_arr(i,j,k,UMX+dir) * rho_inv;
+                    }
+                });
             }
         }
 

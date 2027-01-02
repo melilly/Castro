@@ -4,11 +4,11 @@
 using namespace amrex;
 
 void
-Castro::construct_old_ext_source(MultiFab& source, MultiFab& state_in, Real time, Real dt)
+Castro::construct_old_ext_source(MultiFab& source, const MultiFab& state_in, Real time, Real dt)
 {
     const Real strt_time = ParallelDescriptor::second();
 
-    if (!add_ext_src) {
+    if (!castro::add_ext_src()) {
         return;
     }
 
@@ -22,7 +22,7 @@ Castro::construct_old_ext_source(MultiFab& source, MultiFab& state_in, Real time
 
     MultiFab::Saxpy(source, mult_factor, ext_src, 0, 0, source.nComp(), 0);  // NOLINT(readability-suspicious-call-argument)
 
-    if (verbose > 1)
+    if (castro::verbose() > 1)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;
@@ -42,11 +42,11 @@ Castro::construct_old_ext_source(MultiFab& source, MultiFab& state_in, Real time
 
 
 void
-Castro::construct_new_ext_source(MultiFab& source, MultiFab& state_old, MultiFab& state_new, Real time, Real dt)
+Castro::construct_new_ext_source(MultiFab& source, const MultiFab& state_old, const MultiFab& state_new, Real time, Real dt)
 {
     const Real strt_time = ParallelDescriptor::second();
 
-    if (!add_ext_src) {
+    if (!castro::add_ext_src()) {
         return;
     }
 
@@ -69,7 +69,7 @@ Castro::construct_new_ext_source(MultiFab& source, MultiFab& state_old, MultiFab
 
     Real old_time = time - dt;
 
-    if (ext_src_implicit) {
+    if (castro::ext_src_implicit()) {
         mult_factor = -1.0;
     } else {
         mult_factor = -0.5;
@@ -83,7 +83,7 @@ Castro::construct_new_ext_source(MultiFab& source, MultiFab& state_old, MultiFab
 
     ext_src.setVal(0.0);
 
-    if (ext_src_implicit) {
+    if (castro::ext_src_implicit()) {
         mult_factor = 1.0;
     } else {
         mult_factor = 0.5;
@@ -93,7 +93,7 @@ Castro::construct_new_ext_source(MultiFab& source, MultiFab& state_old, MultiFab
 
     MultiFab::Saxpy(source, mult_factor, ext_src, 0, 0, source.nComp(), 0);  // NOLINT(readability-suspicious-call-argument)
 
-    if (verbose > 1)
+    if (castro::verbose() > 1)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;

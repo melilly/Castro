@@ -59,7 +59,7 @@ ppm_reconstruct(const amrex::Real* s,
                 const amrex::Real flatn, amrex::Real& sm, amrex::Real& sp) {
 
 
-    if (ppm_do_limiting) {
+    if (castro::ppm_do_limiting()) {
 
         // Compute van Leer slopes
 
@@ -158,7 +158,7 @@ ppm_reconstruct(const amrex::Real* s,
 /// @param rho         Real[nslp] giving the density in zones i-2, i-1, i, i+1, i+2
 /// @param p           Real[nslp] giving the pressure in zones i-2, i-1, i, i+1, i+2
 /// @param src         Real[nslp] the source in the velocity equation (e.g. g) in zones
-///                    i-2, i-1, i, i+2, i+2
+///                    i-2, i-1, i, i+1, i+2
 /// @param flatn       flattening coefficient
 /// @param lo_bc_test  true if a physical boundary is just to the left of this zone
 /// @param hi_bc_test  true if a physical boundary is just to the right of this zone
@@ -186,15 +186,22 @@ ppm_reconstruct_pslope(const amrex::Real* rho, const amrex::Real* p, const amrex
     amrex::Real pm1_hse = p0_hse - 0.25_rt*dx * (rho[i0] + rho[im1]) * (src[i0] + src[im1]);
     amrex::Real pm2_hse = pm1_hse - 0.25_rt*dx * (rho[im1] + rho[im2]) * (src[im1] + src[im2]);
 
+    // compute hydrostatic pressure at the interface
+
+    amrex::Real p_p_hse = p0_hse + 0.5_rt*dx * rho[i0] * src[i0];
+    amrex::Real p_m_hse = p0_hse - 0.5_rt*dx * rho[i0] * src[i0];
+
     // this only makes sense if the pressures are positive
-    bool ptest = p0_hse < 0.0 ||
+    bool ptest =  p0_hse < 0.0 ||
                  pp1_hse < 0.0 ||
                  pp2_hse < 0.0 ||
                  pm1_hse < 0.0 ||
-                 pm2_hse < 0.0;
+                 pm2_hse < 0.0 ||
+                 p_p_hse < 0.0 ||
+                 p_m_hse < 0.0;
 
 
-    bool do_hse = !ptest && rho[i0] >= pslope_cutoff_density;
+    bool do_hse = !ptest && rho[i0] >= castro::pslope_cutoff_density();
 
     if (do_hse) {
 
@@ -227,9 +234,9 @@ ppm_reconstruct_pslope(const amrex::Real* rho, const amrex::Real* p, const amrex
     // if we are doing the full well-balanced method, then we
     // don't do this until after the characteristic tracing
 
-    if (do_hse && !castro::ppm_well_balanced) {
-        sp += p[i0] + 0.5 * dx * rho[i0] * src[i0];
-        sm += p[i0] - 0.5 * dx * rho[i0] * src[i0];
+    if (do_hse && !castro::ppm_well_balanced()) {
+        sp += p_p_hse;
+        sm += p_m_hse;
     }
 
     return do_hse;

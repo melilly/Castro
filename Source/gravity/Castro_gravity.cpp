@@ -26,7 +26,7 @@ Castro::construct_old_gravity (Real time)
         phi_old.setVal(0.0);
     }
 
-    if (!do_grav) {
+    if (!castro::do_grav()) {
 
         grav_old.setVal(0.0);
 
@@ -67,7 +67,7 @@ Castro::construct_old_gravity (Real time)
 
         }
 
-        if (castro::verbose && ParallelDescriptor::IOProcessor()) {
+        if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
             std::cout << "... old-time level Poisson gravity solve at level " << level << std::endl << std::endl;
         }
 
@@ -105,7 +105,7 @@ Castro::construct_old_gravity (Real time)
 
         if (gravity->test_results_of_solves() == 1) {
 
-            if (castro::verbose && ParallelDescriptor::IOProcessor()) {
+            if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
                 std::cout << " " << '\n';
                 std::cout << "... testing grad_phi_curr after doing single level solve " << '\n';
             }
@@ -120,7 +120,7 @@ Castro::construct_old_gravity (Real time)
 
     gravity->get_old_grav_vector(level, grav_old, time);
 
-    if (verbose > 0)
+    if (castro::verbose() > 0)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;
@@ -156,7 +156,7 @@ Castro::construct_new_gravity (Real time)
         phi_new.setVal(0.0);
     }
 
-    if (!do_grav) {
+    if (!castro::do_grav()) {
 
         grav_new.setVal(0.0);
 
@@ -169,7 +169,7 @@ Castro::construct_new_gravity (Real time)
     if (gravity->get_gravity_type() == "PoissonGrav")
     {
         if (level == 0 && parent->subcyclingMode() == "None") {
-            if (castro::verbose > 0) {
+            if (castro::verbose() > 0) {
                 amrex::Print() << "\n... new-time composite Poisson gravity solve from level " << level << " to level " << parent->finestLevel() << std::endl << std::endl;
             }
 
@@ -198,7 +198,7 @@ Castro::construct_new_gravity (Real time)
                 phi_new.minus(comp_minus_level_phi, 0, 1, 0);
             }
 
-            if (castro::verbose && ParallelDescriptor::IOProcessor()) {
+            if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
                 std::cout << "... new-time level Poisson gravity solve at level " << level << std::endl << std::endl;
             }
 
@@ -213,7 +213,7 @@ Castro::construct_new_gravity (Real time)
 
                 if (gravity->test_results_of_solves() == 1) {
 
-                    if (castro::verbose && ParallelDescriptor::IOProcessor()) {
+                    if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
                         std::cout << " " << '\n';
                         std::cout << "... testing grad_phi_curr before adding comp_minus_level_grad_phi " << '\n';
                     }
@@ -234,7 +234,7 @@ Castro::construct_new_gravity (Real time)
 
                 if (gravity->test_results_of_solves() == 1) {
 
-                    if (castro::verbose && ParallelDescriptor::IOProcessor()) {
+                    if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
                         std::cout << " " << '\n';
                         std::cout << "... testing grad_phi_curr after adding comp_minus_level_grad_phi " << '\n';
                     }
@@ -278,7 +278,7 @@ Castro::construct_new_gravity (Real time)
 
     }
 
-    if (verbose > 0)
+    if (castro::verbose() > 0)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;
@@ -300,25 +300,38 @@ Castro::construct_new_gravity (Real time)
 void Castro::construct_old_gravity_source(MultiFab& source, MultiFab& state_in, Real time, Real dt)
 {
 
-    amrex::ignore_unused(time);
-
     BL_PROFILE("Castro::construct_old_gravity_source()");
 
     const Real strt_time = ParallelDescriptor::second();
 
-    const MultiFab& grav_old = get_old_data(Gravity_Type);
-
-    if (!do_grav) {
+    if (!castro::do_grav()) {
         return;
     }
 
-    // Gravitational source term for the time-level n data.
+    // For CTU and simplified SDC, Source_Type is evaluated at either endpoint.
+    // Gravity_Type contains full fields at both times, so FillPatch selects
+    // or interpolates the field corresponding to this source evaluation.
+    //
+    // True SDC evaluates Source_Type at each stage, before the new gravity
+    // field is available.  Gravity is constant, so use the old field at
+    // every stage.  At startup only the current field is available.
+    // TODO: When true SDC supports self-gravity, compute gravity from
+    // the density at each stage instead.
+    Real grav_time = time;
+    if (castro::time_integration_method() == SpectralDeferredCorrections &&
+        state[Gravity_Type].hasOldData()) {
+        grav_time = state[Gravity_Type].prevTime();
+    }
+    MultiFab grav_at_time(grids, dmap, 3, 0);
+    AmrLevel::FillPatch(*this, grav_at_time, 0, grav_time, Gravity_Type, 0, 3);
+
+    // Full gravitational source at the requested time.
 
 #ifdef HYBRID_MOMENTUM
     GeometryData geomdata = geom.data();
 #endif
 
-    AMREX_ALWAYS_ASSERT(castro::grav_source_type >= 1 && castro::grav_source_type <= 4);
+    AMREX_ALWAYS_ASSERT(castro::grav_source_type() >= 1 && castro::grav_source_type() <= 4);
 
 #ifdef _OPENMP
 #pragma omp parallel
@@ -328,7 +341,7 @@ void Castro::construct_old_gravity_source(MultiFab& source, MultiFab& state_in, 
         const Box& bx = mfi.tilebox();
 
         Array4<Real const> const uold = state_in.array(mfi);
-        Array4<Real const> const grav = grav_old.array(mfi);
+        Array4<Real const> const grav = grav_at_time.const_array(mfi);
         Array4<Real> const source_arr = source.array(mfi);
 
         amrex::ParallelFor(bx,
@@ -375,8 +388,8 @@ void Castro::construct_old_gravity_source(MultiFab& source, MultiFab& state_in, 
 
 #ifdef HYBRID_MOMENTUM
             GpuArray<Real, 3> loc;
+            position(i, j, k, geomdata, loc);
             for (int n = 0; n < 3; ++n) {
-                position(i, j, k, geomdata, loc);
                 loc[n] -= problem::center[n];
             }
 
@@ -392,18 +405,18 @@ void Castro::construct_old_gravity_source(MultiFab& source, MultiFab& state_in, 
 
             Real SrE{};
 
-            if (castro::grav_source_type == 1 || castro::grav_source_type == 2) {  // NOLINT(bugprone-branch-clone)
+            if (castro::grav_source_type() == 1 || castro::grav_source_type() == 2) {  // NOLINT(bugprone-branch-clone)
 
                 // Src = rho u dot g, evaluated with all quantities at t^n
 
                 SrE = (uold(i,j,k,UMX) * Sr[0] + uold(i,j,k,UMY) * Sr[1] + uold(i,j,k,UMZ) * Sr[2]) * rhoInv;
 
-            } else if (castro::grav_source_type == 3) {
+            } else if (castro::grav_source_type() == 3) {
 
                 Real new_ke = 0.5_rt * (snew[UMX] * snew[UMX] + snew[UMY] * snew[UMY] + snew[UMZ] * snew[UMZ]) * rhoInv;
                 SrE = new_ke - old_ke;
 
-            } else if (castro::grav_source_type == 4) {
+            } else if (castro::grav_source_type() == 4) {
 
                 // The conservative energy formulation does not strictly require
                 // any energy source-term here, because it depends only on the
@@ -432,7 +445,7 @@ void Castro::construct_old_gravity_source(MultiFab& source, MultiFab& state_in, 
 
     }
 
-    if (castro::verbose > 1)
+    if (castro::verbose() > 1)
     {
         const int IOProc   = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;
@@ -464,7 +477,7 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
     MultiFab& grav_old = get_old_data(Gravity_Type);
     MultiFab& grav_new = get_new_data(Gravity_Type);
 
-    if (!do_grav) {
+    if (!castro::do_grav()) {
         return;
     }
 
@@ -480,7 +493,7 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
     GeometryData geomdata = geom.data();
 #endif
 
-    AMREX_ALWAYS_ASSERT(castro::grav_source_type >= 1 && castro::grav_source_type <= 4);
+    AMREX_ALWAYS_ASSERT(castro::grav_source_type() >= 1 && castro::grav_source_type() <= 4);
 
 #ifdef _OPENMP
 #pragma omp parallel
@@ -592,13 +605,13 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
 
                 Real SrEcorr{};
 
-                if (castro::grav_source_type == 1) {
+                if (castro::grav_source_type() == 1) {
 
                     // If grav_source_type == 1, then we calculated SrEcorr before updating the velocities.
 
                     SrEcorr = 0.5_rt * (SrE_new - SrE_old);
 
-                } else if (castro::grav_source_type == 2) {
+                } else if (castro::grav_source_type() == 2) {
 
                     // For this source type, we first update the momenta
                     // before we calculate the energy source term.
@@ -610,7 +623,7 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
 
                     SrEcorr = 0.5_rt * (SrE_new - SrE_old);
 
-                } else if (castro::grav_source_type == 3) {
+                } else if (castro::grav_source_type() == 3) {
 
                     // Instead of calculating the energy source term explicitly,
                     // we simply update the kinetic energy.
@@ -618,7 +631,7 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
                     Real new_ke = 0.5_rt * (snew[UMX] * snew[UMX] + snew[UMY] * snew[UMY] + snew[UMZ] * snew[UMZ]) * rhoninv;
                     SrEcorr = new_ke - old_ke;
 
-                } else if (castro::grav_source_type == 4) {
+                } else if (castro::grav_source_type() == 4) {
 
                     // First, subtract the predictor step we applied earlier.
 
@@ -671,7 +684,7 @@ void Castro::construct_new_gravity_source(MultiFab& source, MultiFab& state_old,
         }
     }
 
-    if (castro::verbose > 1)
+    if (castro::verbose() > 1)
     {
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
         amrex::Real run_time = ParallelDescriptor::second() - strt_time;

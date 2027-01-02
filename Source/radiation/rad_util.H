@@ -203,7 +203,7 @@ compute_ptot_ctot(const Real* lam, const Real* q,
 
   for (int g = 0; g < NGROUPS; g++) {
     Real gamr = 0.0;
-    if (radiation::comoving) {
+    if (radiation::comoving()) {
       Real Eddf = Edd_factor(lam[g]);
       gamr = (3.0_rt - Eddf)/2.0_rt;
     } else {
@@ -227,23 +227,23 @@ Real FLDlambda (Real r)
 {
     Real lambda;
 
-    if (radiation::limiter == 0) {
+    if (radiation::limiter() == 0) {
         // no limiter
         lambda = 1.e0_rt / 3.e0_rt;
     }
-    else if (radiation::limiter < 10) {
+    else if (radiation::limiter() < 10) {
         // approximate LP
         lambda = (2.e0_rt + r) / (6.e0_rt + r * (3.e0_rt + r));
     }
-    else if (radiation::limiter < 20) {
+    else if (radiation::limiter() < 20) {
         // Bruenn
         lambda = 1.e0_rt / (3.e0_rt + r);
     }
-    else if (radiation::limiter < 30) {
+    else if (radiation::limiter() < 30) {
         // Larsen's square root
         lambda = 1.e0_rt / std::sqrt(9.e0_rt + r * r);
     }
-    else if (radiation::limiter < 40) {
+    else if (radiation::limiter() < 40) {
         // Minerbo
         if (r < 1.5e0_rt) {
             lambda = 2.e0_rt / (3.e0_rt + std::sqrt(9.e0_rt + 12.e0_rt * r * r));
@@ -324,7 +324,7 @@ void rfface (Array4<Real> const fine,
         int i = flo.x;
         for (int k = flo.z; k <= fhi.z; ++k) {
             for (int j = flo.y; j <= fhi.y; ++j) {
-                fine(i,j,k) = crse(clo.x, j / jfac, k / kfac) / rfac;
+                fine(i,j,k) = crse(clo.x, static_cast<int>(j / jfac), static_cast<int>(k / kfac)) / rfac;
             }
         }
     }
@@ -341,7 +341,7 @@ void rfface (Array4<Real> const fine,
         int j = flo.y;
         for (int k = flo.z; k <= fhi.z; ++k) {
             for (int i = flo.x; i <= fhi.x; ++i) {
-                fine(i,j,k) = crse(i / ifac, clo.y, k / kfac) / rfac;
+                fine(i,j,k) = crse(static_cast<int>(i / ifac), clo.y, static_cast<int>(k / kfac)) / rfac;
             }
         }
     }
@@ -358,7 +358,7 @@ void rfface (Array4<Real> const fine,
         int k = flo.z;
         for (int j = flo.y; j <= fhi.y; ++j) {
             for (int i = flo.x; i <= fhi.x; ++i) {
-                fine(i,j,k) = crse(i / ifac, j / jfac, clo.z) / rfac;
+                fine(i,j,k) = crse(static_cast<int>(i / ifac), static_cast<int>(j / jfac), clo.z) / rfac;
             }
         }
     }

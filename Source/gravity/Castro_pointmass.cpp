@@ -11,7 +11,7 @@ Castro::pointmass_update(Real time, Real dt)
 
     int finest_level = parent->finestLevel();
 
-    if (level == finest_level && point_mass_fix_solution)
+    if (level == finest_level && castro::point_mass_fix_solution())
     {
 
         MultiFab& S_old = get_old_data(State_Type);
@@ -46,8 +46,6 @@ Castro::pointmass_update(Real time, Real dt)
                 int icen = static_cast<int>(std::floor((problem::center[0] - problo[0]) / dx[0] + eps));
 #if AMREX_SPACEDIM >= 2
                 int jcen = static_cast<int>(std::floor((problem::center[1] - problo[1]) / dx[1] + eps));
-#else
-                int jcen = 0;
 #endif
 #if AMREX_SPACEDIM == 3
                 int kcen = static_cast<int>(std::floor((problem::center[2] - problo[2]) / dx[2] + eps));
@@ -98,12 +96,12 @@ Castro::pointmass_update(Real time, Real dt)
         if (mass_change_at_center > 0.0)
         {
 
-            if (verbose > 1) {
-                amrex::Print() << "  Updating point mass from " << point_mass << ", by " << mass_change_at_center
-                               << ", to " << point_mass + mass_change_at_center << std::endl << std::endl;
+            if (castro::verbose() > 1) {
+                amrex::Print() << "  Updating point mass from " << castro::point_mass() << ", by " << mass_change_at_center
+                               << ", to " << castro::point_mass() + mass_change_at_center << std::endl << std::endl;
             }
 
-            point_mass += mass_change_at_center;
+            castro::set_point_mass(castro::point_mass() + mass_change_at_center);
 
 #ifdef _OPENMP
 #pragma omp parallel
@@ -127,8 +125,6 @@ Castro::pointmass_update(Real time, Real dt)
                     int icen = static_cast<int>(std::floor((problem::center[0] - problo[0]) / dx[0] + eps));
 #if AMREX_SPACEDIM >= 2
                     int jcen = static_cast<int>(std::floor((problem::center[1] - problo[1]) / dx[1] + eps));
-#else
-                    int jcen = 0;
 #endif
 #if AMREX_SPACEDIM == 3
                     int kcen = static_cast<int>(std::floor((problem::center[2] - problo[2]) / dx[2] + eps));

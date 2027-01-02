@@ -37,7 +37,7 @@ Diffusion::install_level (int                   level,
                           MultiFab&             _volume,
                           MultiFab*             _area)
 {
-    if (verbose) {
+    if (castro::verbose()) {
         amrex::Print() << "Installing Diffusion level " << level << '\n';
     }
 
@@ -59,41 +59,6 @@ Diffusion::applyop (int level, MultiFab& Temperature,
     applyop_mlmg(level, Temperature, CrseTemp, DiffTerm, temp_cond_coef);
 }
 
-#if (AMREX_SPACEDIM < 3)
-void
-Diffusion::weight_cc(int level, MultiFab& cc)
-{
-    auto dx = parent->Geom(level).CellSizeArray();
-    const int coord_type = parent->Geom(level).Coord();
-
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-    for (MFIter mfi(cc, TilingIfNotGPU()); mfi.isValid(); ++mfi)
-    {
-        const Box& bx = mfi.tilebox();
-
-        do_weight_cc(bx, cc.array(mfi), dx, coord_type);
-    }
-}
-
-void
-Diffusion::unweight_cc(int level, MultiFab& cc)
-{
-    auto dx = parent->Geom(level).CellSizeArray();
-    const int coord_type = parent->Geom(level).Coord();
-
-#ifdef _OPENMP
-#pragma omp parallel
-#endif
-    for (MFIter mfi(cc, TilingIfNotGPU()); mfi.isValid(); ++mfi)
-    {
-        const Box& bx = mfi.tilebox();
-
-        do_unweight_cc(bx, cc.array(mfi), dx, coord_type);
-    }
-}
-#endif
 
 void
 Diffusion::make_mg_bc ()
@@ -110,7 +75,7 @@ Diffusion::make_mg_bc ()
             } else {
                 mlmg_lobc[idim] = MLLinOp::BCType::Neumann;
             }
-            if (phys_bc->hi(idim) == amrex::PhysBCType::symmetry) {
+            if (phys_bc->hi(idim) == amrex::PhysBCType::inflow) {
                 mlmg_hibc[idim] = MLLinOp::BCType::Dirichlet;
             } else {
                 mlmg_hibc[idim] = MLLinOp::BCType::Neumann;
@@ -119,7 +84,8 @@ Diffusion::make_mg_bc ()
     }
 
     // Set Neumann bc at r=0.
-    if (geom.IsSPHERICAL() || geom.IsRZ() ) {
+    const auto* problo = geom.ProbLo();
+    if ((geom.IsSPHERICAL() || geom.IsRZ()) && problo[0] == 0.0_rt) {
         mlmg_lobc[0] = MLLinOp::BCType::Neumann;
     }
 
@@ -132,7 +98,7 @@ Diffusion::applyop_mlmg (int level, MultiFab& Temperature,
 {
     BL_PROFILE("Diffusion::applyop_mlmg()");
 
-    if (verbose && ParallelDescriptor::IOProcessor()) {
+    if (castro::verbose() && ParallelDescriptor::IOProcessor()) {
         std::cout << "   " << '\n';
         std::cout << "... compute diffusive term at level " << level << '\n';
     }
@@ -148,7 +114,7 @@ Diffusion::applyop_mlmg (int level, MultiFab& Temperature,
     info.setConsolidation(false);
 
     MLABecLaplacian mlabec({geom}, {ba}, {dm}, info);
-    mlabec.setMaxOrder(diffusion::mlmg_maxorder);
+    mlabec.setMaxOrder(diffusion::mlmg_maxorder());
 
     mlabec.setDomainBC(mlmg_lobc, mlmg_hibc);
 
@@ -164,6 +130,6 @@ Diffusion::applyop_mlmg (int level, MultiFab& Temperature,
                                                                              temp_cond_coef[2].get())});
 
     MLMG mlmg(mlabec);
-    mlmg.setVerbose(verbose);
+    mlmg.setVerbose(castro::verbose());
     mlmg.apply({&DiffTerm}, {&Temperature});
 }
